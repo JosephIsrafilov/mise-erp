@@ -110,10 +110,44 @@ export interface TenantContextResponse {
 export interface FinancialMetrics {
   currency: string;
   is_synthetic_demo_data: boolean;
-  net_sales: string;
-  cost_basis: string;
-  gross_profit: string;
-  gross_margin_percent: string;
+  sales_data_available: boolean;
+  inventory_value: string;
+  net_sales: string | null;
+  cost_basis: string | null;
+  gross_profit: string | null;
+  gross_margin_percent: string | null;
+}
+
+export interface LowStockSummaryItem {
+  variant_id: string;
+  product_name: string;
+  sku: string;
+  warehouse_name: string;
+  on_hand_qty: string;
+  min_stock_qty: string;
+  uom_symbol: string;
+}
+
+export interface RecentReceiptSummary {
+  id: string;
+  number: string;
+  supplier_name: string;
+  warehouse_name: string;
+  received_at: string;
+  total_amount?: string;
+}
+
+export interface RecentMovementSummary {
+  id: string;
+  movement_type: string;
+  direction: 'in' | 'out';
+  product_name: string;
+  sku: string;
+  warehouse_name: string;
+  qty: string;
+  reference_code: string;
+  posted_at: string;
+  total_cost?: string;
 }
 
 export interface DashboardSummary {
@@ -123,6 +157,12 @@ export interface DashboardSummary {
   business_profile: BusinessProfile | null;
   warehouses_count: number;
   categories_count: number;
+  catalog_products_count: number;
+  low_stock_count: number;
+  low_stock_items: LowStockSummaryItem[];
+  recent_receipts: RecentReceiptSummary[];
+  recent_movements: RecentMovementSummary[];
+  inventory_value?: string;
   active_roles: string[];
   permissions: string[];
   financial_access_granted: boolean;

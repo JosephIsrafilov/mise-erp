@@ -1,14 +1,27 @@
 import { Component, OnInit, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import {
+  LucideArrowLeftRight,
   LucideBuilding,
+  LucideClipboardCheck,
+  LucideClipboardList,
   LucideGlobe,
+  LucideHistory,
+  LucideLayers,
   LucideLayoutDashboard,
   LucideLogOut,
+  LucidePackage,
+  LucidePackageCheck,
+  LucideRuler,
   LucideSettings,
   LucideShieldCheck,
   LucideSlidersHorizontal,
+  LucideSparkles,
+  LucideTag,
+  LucideTruck,
   LucideUser,
+  LucideWarehouse,
+  LucideWrench,
 } from '@lucide/angular';
 import { TranslatePipe } from '@ngx-translate/core';
 
@@ -33,13 +46,26 @@ import { TenantService } from '../core/tenant.service';
     LucideShieldCheck,
     LucideGlobe,
     LucideUser,
+    LucidePackage,
+    LucideTag,
+    LucideSparkles,
+    LucideLayers,
+    LucideRuler,
+    LucideWarehouse,
+    LucideHistory,
+    LucidePackageCheck,
+    LucideArrowLeftRight,
+    LucideWrench,
+    LucideClipboardCheck,
+    LucideTruck,
+    LucideClipboardList,
   ],
   template: `
     <div class="shell">
       <aside class="rail" aria-label="Primary navigation">
         <div class="brand">
           <div class="logo-mark" aria-hidden="true">
-            <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+            <svg viewBox="0 0 32 32" width="26" height="26" fill="none">
               <rect x="2" y="2" width="28" height="28" rx="8" fill="#0E7C66" />
               <path d="M8 22V11L13.5 17.5L16 14.5L18.5 17.5L24 11V22" stroke="#F7F5F0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
@@ -51,33 +77,121 @@ import { TenantService } from '../core/tenant.service';
         </div>
 
         <nav class="nav">
-          <a routerLink="/dashboard" routerLinkActive="active" class="nav-item" data-testid="nav-dashboard">
-            <svg lucideLayoutDashboard [size]="18"></svg>
-            <span>{{ 'NAV.DASHBOARD' | translate }}</span>
-          </a>
-          <a routerLink="/profile" routerLinkActive="active" class="nav-item" data-testid="nav-profile">
-            <svg lucideSlidersHorizontal [size]="18"></svg>
-            <span>{{ 'NAV.PROFILE' | translate }}</span>
-          </a>
-          <a routerLink="/organization" routerLinkActive="active" class="nav-item" data-testid="nav-organization">
-            <svg lucideBuilding [size]="18"></svg>
-            <span>{{ 'NAV.ORGANIZATION' | translate }}</span>
-          </a>
-          <a routerLink="/settings" routerLinkActive="active" class="nav-item" data-testid="nav-settings">
-            <svg lucideSettings [size]="18"></svg>
-            <span>{{ 'NAV.SETTINGS' | translate }}</span>
-          </a>
+          <div class="nav-group">
+            <a routerLink="/dashboard" routerLinkActive="active" class="nav-item" data-testid="nav-dashboard">
+              <svg lucideLayoutDashboard [size]="16"></svg>
+              <span>{{ 'NAV.DASHBOARD' | translate }}</span>
+            </a>
+          </div>
+
+          @if (tenant.hasPermission('catalog.view')) {
+            <div class="nav-group">
+              <div class="nav-group-label">{{ 'NAV.GROUP_CATALOG' | translate }}</div>
+              <a routerLink="/catalog/products" routerLinkActive="active" class="nav-item" data-testid="nav-catalog-products">
+                <svg lucidePackage [size]="16"></svg>
+                <span>{{ 'NAV.CATALOG_PRODUCTS' | translate }}</span>
+              </a>
+              <a routerLink="/catalog/categories" routerLinkActive="active" class="nav-item" data-testid="nav-catalog-categories">
+                <svg lucideTag [size]="16"></svg>
+                <span>{{ 'NAV.CATALOG_CATEGORIES' | translate }}</span>
+              </a>
+              <a routerLink="/catalog/attributes" routerLinkActive="active" class="nav-item" data-testid="nav-catalog-attributes">
+                <svg lucideSparkles [size]="16"></svg>
+                <span>{{ 'NAV.CATALOG_ATTRIBUTES' | translate }}</span>
+              </a>
+              <a routerLink="/catalog/brands" routerLinkActive="active" class="nav-item" data-testid="nav-catalog-brands">
+                <svg lucideLayers [size]="16"></svg>
+                <span>{{ 'NAV.CATALOG_BRANDS' | translate }}</span>
+              </a>
+              <a routerLink="/catalog/uoms" routerLinkActive="active" class="nav-item" data-testid="nav-catalog-uoms">
+                <svg lucideRuler [size]="16"></svg>
+                <span>{{ 'NAV.CATALOG_UOMS' | translate }}</span>
+              </a>
+              <a routerLink="/catalog/price-lists" routerLinkActive="active" class="nav-item" data-testid="nav-catalog-pricelists">
+                <svg lucideTag [size]="16"></svg>
+                <span>{{ 'NAV.CATALOG_PRICELISTS' | translate }}</span>
+              </a>
+            </div>
+          }
+
+          @if (tenant.hasPermission('inventory.view')) {
+            <div class="nav-group">
+              <div class="nav-group-label">{{ 'NAV.GROUP_INVENTORY' | translate }}</div>
+              <a routerLink="/inventory/balances" routerLinkActive="active" class="nav-item" data-testid="nav-inv-balances">
+                <svg lucideWarehouse [size]="16"></svg>
+                <span>{{ 'NAV.INV_BALANCES' | translate }}</span>
+              </a>
+              <a routerLink="/inventory/movements" routerLinkActive="active" class="nav-item" data-testid="nav-inv-movements">
+                <svg lucideHistory [size]="16"></svg>
+                <span>{{ 'NAV.INV_MOVEMENTS' | translate }}</span>
+              </a>
+              @if (tenant.hasPermission('purchasing.view')) {
+                <a routerLink="/inventory/receipts" routerLinkActive="active" class="nav-item" data-testid="nav-inv-receipts">
+                  <svg lucidePackageCheck [size]="16"></svg>
+                  <span>{{ 'NAV.INV_RECEIPTS' | translate }}</span>
+                </a>
+              }
+              <a routerLink="/inventory/transfers" routerLinkActive="active" class="nav-item" data-testid="nav-inv-transfers">
+                <svg lucideArrowLeftRight [size]="16"></svg>
+                <span>{{ 'NAV.INV_TRANSFERS' | translate }}</span>
+              </a>
+              <a routerLink="/inventory/adjustments" routerLinkActive="active" class="nav-item" data-testid="nav-inv-adjustments">
+                <svg lucideWrench [size]="16"></svg>
+                <span>{{ 'NAV.INV_ADJUSTMENTS' | translate }}</span>
+              </a>
+              <a routerLink="/inventory/counts" routerLinkActive="active" class="nav-item" data-testid="nav-inv-counts">
+                <svg lucideClipboardCheck [size]="16"></svg>
+                <span>{{ 'NAV.INV_COUNTS' | translate }}</span>
+              </a>
+            </div>
+          }
+
+          @if (tenant.hasPermission('purchasing.view')) {
+            <div class="nav-group">
+              <div class="nav-group-label">{{ 'NAV.GROUP_PURCHASING' | translate }}</div>
+              <a routerLink="/purchasing/suppliers" routerLinkActive="active" class="nav-item" data-testid="nav-purch-suppliers">
+                <svg lucideTruck [size]="16"></svg>
+                <span>{{ 'NAV.PURCH_SUPPLIERS' | translate }}</span>
+              </a>
+              <a routerLink="/purchasing/orders" routerLinkActive="active" class="nav-item" data-testid="nav-purch-orders">
+                <svg lucideClipboardList [size]="16"></svg>
+                <span>{{ 'NAV.PURCH_ORDERS' | translate }}</span>
+              </a>
+              @if (tenant.hasPermission('finance.view_cost')) {
+                <a routerLink="/purchasing/history" routerLinkActive="active" class="nav-item" data-testid="nav-purch-history">
+                  <svg lucideHistory [size]="16"></svg>
+                  <span>{{ 'NAV.PURCH_HISTORY' | translate }}</span>
+                </a>
+              }
+            </div>
+          }
+
+          <div class="nav-group">
+            <div class="nav-group-label">{{ 'NAV.GROUP_WORKSPACE' | translate }}</div>
+            <a routerLink="/profile" routerLinkActive="active" class="nav-item" data-testid="nav-profile">
+              <svg lucideSlidersHorizontal [size]="16"></svg>
+              <span>{{ 'NAV.PROFILE' | translate }}</span>
+            </a>
+            <a routerLink="/organization" routerLinkActive="active" class="nav-item" data-testid="nav-organization">
+              <svg lucideBuilding [size]="16"></svg>
+              <span>{{ 'NAV.ORGANIZATION' | translate }}</span>
+            </a>
+            <a routerLink="/settings" routerLinkActive="active" class="nav-item" data-testid="nav-settings">
+              <svg lucideSettings [size]="16"></svg>
+              <span>{{ 'NAV.SETTINGS' | translate }}</span>
+            </a>
+          </div>
         </nav>
 
         <div class="rail-footer">
           <div class="independence-pill">
-            <svg lucideShieldCheck [size]="14"></svg>
+            <svg lucideShieldCheck [size]="13"></svg>
             <span>{{ 'BRAND.INDEPENDENT_BADGE' | translate }}</span>
           </div>
 
           <div class="user-card">
             <div class="avatar">
-              <svg lucideUser [size]="16"></svg>
+              <svg lucideUser [size]="15"></svg>
             </div>
             <div class="user-meta">
               <div class="user-name" data-testid="sidebar-user-name">{{ auth.currentUser()?.full_name }}</div>
@@ -90,7 +204,7 @@ import { TenantService } from '../core/tenant.service';
           </div>
 
           <button type="button" class="logout-btn" (click)="auth.logout()" data-testid="logout-btn">
-            <svg lucideLogOut [size]="16"></svg>
+            <svg lucideLogOut [size]="15"></svg>
             <span>{{ 'NAV.LOGOUT' | translate }}</span>
           </button>
         </div>
@@ -170,7 +284,7 @@ import { TenantService } from '../core/tenant.service';
   styles: `
     .shell {
       display: grid;
-      grid-template-columns: 248px minmax(0, 1fr);
+      grid-template-columns: 238px minmax(0, 1fr);
       min-height: 100vh;
       background: var(--bg-canvas);
     }
@@ -180,25 +294,27 @@ import { TenantService } from '../core/tenant.service';
       color: var(--text-on-rail);
       display: flex;
       flex-direction: column;
-      padding: 20px 14px;
+      padding: 16px 12px;
       border-right: 1px solid rgba(255, 255, 255, 0.06);
       position: sticky;
       top: 0;
       height: 100vh;
+      overflow-y: auto;
     }
 
     .brand {
       display: flex;
       align-items: center;
-      gap: 11px;
-      padding: 4px 8px 22px;
+      gap: 10px;
+      padding: 2px 6px 14px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      flex-shrink: 0;
     }
 
     .brand-name {
       display: block;
       font-family: var(--font-display);
-      font-size: 19px;
+      font-size: 18px;
       font-weight: 700;
       letter-spacing: -0.03em;
       color: #fff;
@@ -207,7 +323,7 @@ import { TenantService } from '../core/tenant.service';
 
     .brand-sub {
       display: block;
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--text-on-rail-muted);
       margin-top: 2px;
     }
@@ -215,19 +331,34 @@ import { TenantService } from '../core/tenant.service';
     .nav {
       display: flex;
       flex-direction: column;
-      gap: 4px;
-      margin-top: 18px;
+      gap: 12px;
+      margin-top: 12px;
       flex: 1;
+    }
+
+    .nav-group {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .nav-group-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #6b7a8c;
+      padding: 2px 10px 4px;
     }
 
     .nav-item {
       display: flex;
       align-items: center;
-      gap: 11px;
-      padding: 10px 12px;
-      border-radius: 8px;
+      gap: 9px;
+      padding: 6.5px 10px;
+      border-radius: 7px;
       color: #b4bfcd;
-      font-size: 13.5px;
+      font-size: 12.75px;
       font-weight: 500;
       transition: background var(--transition-fast), color var(--transition-fast);
     }
@@ -245,37 +376,39 @@ import { TenantService } from '../core/tenant.service';
 
     .rail-footer {
       border-top: 1px solid rgba(255, 255, 255, 0.08);
-      padding-top: 14px;
+      padding-top: 10px;
+      margin-top: 12px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
+      flex-shrink: 0;
     }
 
     .independence-pill {
       display: flex;
       align-items: center;
-      gap: 7px;
-      padding: 6px 10px;
+      gap: 6px;
+      padding: 5px 9px;
       border-radius: 6px;
       background: rgba(14, 124, 102, 0.16);
       color: #7ee2ca;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
     }
 
     .user-card {
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 8px;
-      border-radius: 8px;
+      gap: 9px;
+      padding: 7px 8px;
+      border-radius: 7px;
       background: var(--bg-rail-elevated);
     }
 
     .avatar {
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
       background: rgba(255, 255, 255, 0.09);
       display: grid;
       place-items: center;
@@ -288,7 +421,7 @@ import { TenantService } from '../core/tenant.service';
     }
 
     .user-name {
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 600;
       color: #fff;
       white-space: nowrap;
@@ -297,10 +430,10 @@ import { TenantService } from '../core/tenant.service';
     }
 
     .user-role {
-      font-size: 11px;
+      font-size: 10.5px;
       color: #8c9aab;
       display: flex;
-      gap: 6px;
+      gap: 5px;
       flex-wrap: wrap;
     }
 
@@ -308,17 +441,16 @@ import { TenantService } from '../core/tenant.service';
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
+      gap: 7px;
       width: 100%;
-      padding: 8px 12px;
-      border-radius: 8px;
+      padding: 6.5px 10px;
+      border-radius: 7px;
       background: transparent;
       border: 1px solid rgba(255, 255, 255, 0.14);
       color: #c7d0db;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 500;
       cursor: pointer;
-      transition: background var(--transition-fast), color var(--transition-fast);
     }
 
     .logout-btn:hover {
@@ -337,8 +469,8 @@ import { TenantService } from '../core/tenant.service';
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      padding: 12px 28px;
-      background: rgba(255, 255, 255, 0.92);
+      padding: 10px 24px;
+      background: rgba(255, 255, 255, 0.94);
       backdrop-filter: blur(8px);
       border-bottom: 1px solid var(--border-subtle);
       position: sticky;
@@ -350,7 +482,7 @@ import { TenantService } from '../core/tenant.service';
     .scope-group {
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
       flex-wrap: wrap;
     }
 
@@ -361,7 +493,7 @@ import { TenantService } from '../core/tenant.service';
     }
 
     .scope-field label {
-      font-size: 10px;
+      font-size: 9.5px;
       text-transform: uppercase;
       letter-spacing: 0.07em;
       color: var(--text-muted);
@@ -373,26 +505,26 @@ import { TenantService } from '../core/tenant.service';
       background: var(--bg-canvas);
       color: var(--text-primary);
       border-radius: 6px;
-      padding: 5px 10px;
+      padding: 4px 9px;
       font-weight: 600;
-      font-size: 13px;
-      min-width: 170px;
+      font-size: 12.5px;
+      min-width: 165px;
       cursor: pointer;
     }
 
     .scope-divider {
       width: 1px;
-      height: 30px;
+      height: 28px;
       background: var(--border-subtle);
     }
 
     .mode-chip {
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      padding: 6px 12px;
+      gap: 6px;
+      padding: 5px 11px;
       border-radius: 999px;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
       border: 1px solid var(--border-subtle);
       background: var(--accent-primary-soft);
@@ -418,43 +550,34 @@ import { TenantService } from '../core/tenant.service';
     }
 
     .dot {
-      width: 7px;
-      height: 7px;
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
       background: currentColor;
     }
 
-    .chip-sep {
-      opacity: 0.45;
-    }
-
-    .chip-tmpl {
-      font-weight: 500;
-      opacity: 0.9;
-    }
+    .chip-sep { opacity: 0.45; }
+    .chip-tmpl { font-weight: 500; opacity: 0.9; }
 
     .lang-switch {
       display: inline-flex;
       align-items: center;
       gap: 3px;
       padding: 3px;
-      border-radius: 8px;
+      border-radius: 7px;
       background: var(--bg-surface-muted);
       border: 1px solid var(--border-subtle);
     }
 
-    .lang-icon {
-      margin: 0 4px 0 6px;
-      color: var(--text-muted);
-    }
+    .lang-icon { margin: 0 3px 0 5px; color: var(--text-muted); }
 
     .lang-btn {
       border: none;
       background: transparent;
       color: var(--text-secondary);
-      padding: 4px 9px;
+      padding: 3px 8px;
       border-radius: 5px;
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 700;
       cursor: pointer;
     }
@@ -466,8 +589,8 @@ import { TenantService } from '../core/tenant.service';
     }
 
     .content {
-      padding: 26px 28px 40px;
-      max-width: 1320px;
+      padding: 20px 24px 36px;
+      max-width: 1400px;
       width: 100%;
     }
 
@@ -479,13 +602,8 @@ import { TenantService } from '../core/tenant.service';
     }
 
     @media (max-width: 900px) {
-      .shell {
-        grid-template-columns: 1fr;
-      }
-      .rail {
-        position: static;
-        height: auto;
-      }
+      .shell { grid-template-columns: 1fr; }
+      .rail { position: static; height: auto; }
     }
   `,
 })
