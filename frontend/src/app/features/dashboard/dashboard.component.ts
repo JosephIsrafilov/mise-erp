@@ -135,7 +135,7 @@ import { TenantService } from '../../core/tenant.service';
                 {{ 'DASHBOARD.LOW_STOCK_TITLE' | translate }}
               </h2>
               @if (tenant.hasPermission('inventory.view')) {
-                <a routerLink="/inventory/balances" class="panel-link">{{ 'NAV.INV_BALANCES' | translate }} →</a>
+                <a routerLink="/inventory/balances" [queryParams]="{ low_stock: 'true' }" class="panel-link" data-testid="dash-low-stock-link">{{ 'NAV.INV_BALANCES' | translate }} →</a>
               }
             </div>
             @if (s.low_stock_items.length) {
@@ -149,7 +149,7 @@ import { TenantService } from '../../core/tenant.service';
                     </tr>
                   </thead>
                   <tbody>
-                    @for (item of s.low_stock_items; track item.variant_id) {
+                    @for (item of s.low_stock_items; track item.row_key) {
                       <tr>
                         <td>
                           <strong>{{ item.product_name }}</strong>

@@ -154,7 +154,11 @@ export interface ProductListItem {
   is_archived: boolean;
   is_active: boolean;
   variants_count: number;
-  stock_on_hand: string;
+  stock_scope: 'branch_main' | 'unspecified';
+  stock_branch_id: string | null;
+  stock_on_hand: string | null;
+  stock_reserved: string | null;
+  stock_available: string | null;
   primary_barcode: string;
   default_variant_id: string | null;
   updated_at: string;

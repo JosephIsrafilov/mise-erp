@@ -1,6 +1,7 @@
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { Component, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
 import { LucideRefreshCw, LucideSearch, LucideWarehouse, LucideX } from '@lucide/angular';
 import { TranslatePipe } from '@ngx-translate/core';
 
@@ -220,6 +221,7 @@ import { TenantService } from '../../core/tenant.service';
 })
 export class InventoryBalancesComponent {
   private readonly erp = inject(ErpApiService);
+  private readonly route = inject(ActivatedRoute);
   readonly tenant = inject(TenantService);
 
   readonly subTab = signal<'balances' | 'batches' | 'reservations'>('balances');
@@ -240,6 +242,10 @@ export class InventoryBalancesComponent {
   lowStockOnly = false;
 
   constructor() {
+    this.route.queryParamMap.subscribe((qp) => {
+      this.lowStockOnly = qp.get('low_stock') === 'true';
+      if (this.tenant.activeBranch()) this.reload(1);
+    });
     effect(() => {
       const branch = this.tenant.activeBranch();
       if (!branch) return;

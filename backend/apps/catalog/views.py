@@ -6,7 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Count, DecimalField, OuterRef, Q, Subquery, Sum, Value
+from django.db.models import CharField, Count, DecimalField, Exists, F, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
@@ -19,7 +19,7 @@ from rest_framework.views import APIView
 from apps.audit.services import record_audit_event
 from apps.common.pagination import StandardPagination
 from apps.rbac.services import user_has_permission
-from apps.tenancy.access import assert_company_access, get_accessible_companies
+from apps.tenancy.access import assert_branch_access, assert_company_access, get_accessible_companies
 
 from .models import (
     AttributeDefinition,
@@ -285,43 +285,82 @@ class PriceListItemListCreateView(APIView):
         return Response(PriceListItemSerializer(item).data, status=status.HTTP_201_CREATED)
 
 
+def _annotate_product_stock(qs, branch=None):
+    """Annotate variants_count and explicit branch MAIN-zone stock (or null if branch_id omitted)."""
+    from apps.inventory.models import LocationType, StockBalance
+
+    variants_subq = (
+        ProductVariant.objects.filter(product=OuterRef("pk"))
+        .values("product")
+        .annotate(cnt=Count("id"))
+        .values("cnt")[:1]
+    )
+    qs = qs.annotate(variants_count=Coalesce(Subquery(variants_subq), Value(0)))
+
+    if branch is None:
+        return qs.annotate(
+            stock_scope=Value("unspecified", output_field=CharField()),
+            stock_branch_id=Value(None, output_field=CharField()),
+            stock_on_hand=Value(None, output_field=DecimalField(max_digits=18, decimal_places=4)),
+            stock_reserved=Value(None, output_field=DecimalField(max_digits=18, decimal_places=4)),
+            stock_available=Value(None, output_field=DecimalField(max_digits=18, decimal_places=4)),
+        )
+
+    on_hand_subq = (
+        StockBalance.objects.filter(
+            product=OuterRef("pk"),
+            branch=branch,
+            location__location_type=LocationType.MAIN,
+        )
+        .values("product")
+        .annotate(total=Sum("on_hand_qty"))
+        .values("total")[:1]
+    )
+    reserved_subq = (
+        StockBalance.objects.filter(
+            product=OuterRef("pk"),
+            branch=branch,
+            location__location_type=LocationType.MAIN,
+        )
+        .values("product")
+        .annotate(total=Sum("reserved_qty"))
+        .values("total")[:1]
+    )
+    zero_dec = Value(Decimal("0.0000"), output_field=DecimalField(max_digits=18, decimal_places=4))
+    qs = qs.annotate(
+        stock_scope=Value("branch_main", output_field=CharField()),
+        stock_branch_id=Value(str(branch.id), output_field=CharField()),
+        stock_on_hand=Coalesce(Subquery(on_hand_subq), zero_dec, output_field=DecimalField(max_digits=18, decimal_places=4)),
+        stock_reserved=Coalesce(Subquery(reserved_subq), zero_dec, output_field=DecimalField(max_digits=18, decimal_places=4)),
+    )
+    return qs.annotate(stock_available=F("stock_on_hand") - F("stock_reserved"))
+
+
 class ProductListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     @extend_schema(responses={200: ProductListSerializer(many=True)})
     def get(self, request):
-        companies = _resolve_scope_companies(
-            request.user, request.query_params.get("company_id"), "catalog.view", request=request
-        )
+        branch_id = request.query_params.get("branch_id")
+        company_id = request.query_params.get("company_id")
+        branch = None
+        if branch_id:
+            branch = assert_branch_access(request.user, branch_id, request=request)
+            if company_id and str(branch.company_id) != str(company_id):
+                raise ValidationError({"branch_id": "Branch does not belong to the specified company."})
+            companies = [_require_company_perm(request.user, branch.company_id, "catalog.view", request=request)]
+        else:
+            companies = _resolve_scope_companies(
+                request.user, company_id, "catalog.view", request=request
+            )
         include_cost = all(_can_view_cost(request.user, c.organization_id) for c in companies) if companies else False
 
-        from apps.inventory.models import StockBalance
-
-        stock_subq = (
-            StockBalance.objects.filter(product=OuterRef("pk"))
-            .values("product")
-            .annotate(total=Sum("on_hand_qty"))
-            .values("total")[:1]
-        )
-        variants_subq = (
-            ProductVariant.objects.filter(product=OuterRef("pk"))
-            .values("product")
-            .annotate(cnt=Count("id"))
-            .values("cnt")[:1]
-        )
         qs = (
             Product.objects.filter(company__in=companies)
             .select_related("category", "brand", "base_uom")
             .prefetch_related("barcodes", "variants")
-            .annotate(
-                variants_count=Coalesce(Subquery(variants_subq), Value(0)),
-                stock_on_hand=Coalesce(
-                    Subquery(stock_subq),
-                    Value(Decimal("0.0000")),
-                    output_field=DecimalField(max_digits=18, decimal_places=4),
-                ),
-            )
         )
+        qs = _annotate_product_stock(qs, branch=branch)
 
         # Filters
         search = request.query_params.get("search", "").strip()
@@ -349,13 +388,31 @@ class ProductListCreateView(APIView):
             qs = qs.filter(is_archived=False)
         low_stock = request.query_params.get("low_stock")
         if low_stock == "true":
-            qs = qs.filter(track_inventory=True, min_stock_qty__gt=0)
+            if branch is None:
+                raise ValidationError({"branch_id": "branch_id is required when filtering by low_stock=true."})
+            from apps.inventory.models import LocationType, StockBalance
+
+            low_bal_exists = StockBalance.objects.filter(
+                product=OuterRef("pk"),
+                branch=branch,
+                location__location_type=LocationType.MAIN,
+            ).filter(
+                Q(variant__min_stock_qty__gt=0, on_hand_qty__lt=F("variant__min_stock_qty"))
+                | Q(
+                    variant__min_stock_qty__isnull=True,
+                    product__min_stock_qty__gt=0,
+                    on_hand_qty__lt=F("product__min_stock_qty"),
+                )
+            )
+            qs = qs.filter(track_inventory=True).filter(Exists(low_bal_exists))
 
         ordering = request.query_params.get("ordering", "name")
         allowed_orderings = {
             "name", "-name", "sku", "-sku", "retail_price", "-retail_price",
-            "updated_at", "-updated_at", "stock_on_hand", "-stock_on_hand",
+            "updated_at", "-updated_at",
         }
+        if branch is not None:
+            allowed_orderings |= {"stock_on_hand", "-stock_on_hand", "stock_available", "-stock_available"}
         if ordering in allowed_orderings:
             qs = qs.order_by(ordering)
         else:
@@ -420,38 +477,22 @@ class ProductDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def _get_product(self, request, pk, perm_code: str):
-        from apps.inventory.models import StockBalance
-
-        stock_subq = (
-            StockBalance.objects.filter(product=OuterRef("pk"))
-            .values("product")
-            .annotate(total=Sum("on_hand_qty"))
-            .values("total")[:1]
+        branch_id = request.query_params.get("branch_id")
+        branch = None
+        if branch_id:
+            branch = assert_branch_access(request.user, branch_id, request=request)
+        base_qs = Product.objects.select_related("category", "brand", "base_uom").prefetch_related(
+            "variants__barcodes",
+            "variants__attribute_values__attribute",
+            "barcodes",
+            "images",
+            "attribute_values__attribute",
         )
-        variants_subq = (
-            ProductVariant.objects.filter(product=OuterRef("pk"))
-            .values("product")
-            .annotate(cnt=Count("id"))
-            .values("cnt")[:1]
-        )
-        product = get_object_or_404(
-            Product.objects.select_related("category", "brand", "base_uom").prefetch_related(
-                "variants__barcodes",
-                "variants__attribute_values__attribute",
-                "barcodes",
-                "images",
-                "attribute_values__attribute",
-            ).annotate(
-                variants_count=Coalesce(Subquery(variants_subq), Value(0)),
-                stock_on_hand=Coalesce(
-                    Subquery(stock_subq),
-                    Value(Decimal("0.0000")),
-                    output_field=DecimalField(max_digits=18, decimal_places=4),
-                ),
-            ),
-            pk=pk,
-        )
+        base_qs = _annotate_product_stock(base_qs, branch=branch)
+        product = get_object_or_404(base_qs, pk=pk)
         _require_company_perm(request.user, product.company_id, perm_code, request=request)
+        if branch is not None and branch.company_id != product.company_id:
+            raise ValidationError({"branch_id": "Branch does not belong to the product's company."})
         return product
 
     def get(self, request, pk):

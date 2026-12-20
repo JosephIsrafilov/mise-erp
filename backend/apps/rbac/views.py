@@ -152,8 +152,13 @@ class DashboardSummaryView(APIView):
             .select_related("product", "variant", "warehouse", "product__base_uom")
         )
         low_stock_count = low_stock_qs.count()
+        low_stock_products_count = low_stock_qs.values("product_id").distinct().count()
         low_stock_items = [
             {
+                "row_key": f"{b.warehouse_id}:{b.location_id}:{b.variant_id}",
+                "balance_id": str(b.id),
+                "warehouse_id": str(b.warehouse_id),
+                "location_id": str(b.location_id),
                 "variant_id": str(b.variant_id),
                 "product_name": b.product.name,
                 "sku": b.variant.sku,
@@ -228,6 +233,7 @@ class DashboardSummaryView(APIView):
             "categories_count": categories_count,
             "catalog_products_count": catalog_products_count,
             "low_stock_count": low_stock_count,
+            "low_stock_products_count": low_stock_products_count,
             "low_stock_items": low_stock_items,
             "recent_receipts": recent_receipts,
             "recent_movements": recent_movements,

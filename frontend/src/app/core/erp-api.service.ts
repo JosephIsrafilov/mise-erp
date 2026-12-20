@@ -42,6 +42,7 @@ export class ErpApiService {
   // ---- Catalog ----
   getProducts(filters: {
     company_id: string;
+    branch_id?: string;
     search?: string;
     product_type?: string;
     category_id?: string;
@@ -57,8 +58,10 @@ export class ErpApiService {
     });
   }
 
-  getProduct(id: string): Observable<ProductDetail> {
-    return this.http.get<ProductDetail>(`/api/v1/catalog/products/${id}/`);
+  getProduct(id: string, branchId?: string): Observable<ProductDetail> {
+    return this.http.get<ProductDetail>(`/api/v1/catalog/products/${id}/`, {
+      params: this.params({ branch_id: branchId }),
+    });
   }
 
   createProduct(payload: Record<string, unknown>): Observable<ProductDetail> {

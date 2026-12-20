@@ -8,6 +8,7 @@ from django.utils import timezone
 from apps.audit.services import record_audit_event
 from apps.inventory.services import (
     DocumentStateError,
+    IdempotencyConflictError,
     InventoryError,
     ZERO,
     q4,
@@ -46,6 +47,14 @@ def post_goods_receipt(
         .select_related("warehouse", "location", "branch", "supplier", "purchase_order")
         .get(id=receipt.id)
     )
+    if idempotency_key:
+        holder = GoodsReceipt.objects.filter(
+            organization=grn.organization, idempotency_key=idempotency_key
+        ).exclude(id=grn.id).first()
+        if holder is not None:
+            raise IdempotencyConflictError(
+                f"Idempotency key '{idempotency_key}' was already used by goods receipt {holder.number}."
+            )
     if idempotency_key and grn.idempotency_key == idempotency_key and grn.status == GoodsReceiptStatus.POSTED:
         return grn
     if grn.status != GoodsReceiptStatus.DRAFT:

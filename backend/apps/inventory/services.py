@@ -51,6 +51,10 @@ class DocumentStateError(InventoryError):
     """Raised when attempting to edit or double-post a non-draft document."""
 
 
+class IdempotencyConflictError(DocumentStateError):
+    """Raised when an idempotency_key is reused with different parameters or document."""
+
+
 DEFAULT_LOCATIONS = (
     ("MAIN", "Основной", LocationType.MAIN, True, True),
     ("QUARANTINE", "Карантин", LocationType.QUARANTINE, False, False),
@@ -183,6 +187,18 @@ def receive_stock(
             organization=location.organization, idempotency_key=idempotency_key
         ).first()
         if existing_mov is not None:
+            if (
+                existing_mov.direction != MovementDirection.IN
+                or existing_mov.movement_type != movement_type
+                or existing_mov.location_id != location.id
+                or existing_mov.product_id != product.id
+                or existing_mov.variant_id != variant.id
+                or existing_mov.qty != qty_d
+                or existing_mov.unit_cost != cost_d
+            ):
+                raise IdempotencyConflictError(
+                    f"Idempotency key '{idempotency_key}' was already used for a different receipt operation."
+                )
             existing_alloc = existing_mov.batch_allocations.select_related("batch").first()
             return existing_mov, existing_alloc.batch if existing_alloc else None
 
@@ -311,6 +327,17 @@ def issue_stock_fifo(
             organization=location.organization, idempotency_key=idempotency_key
         ).first()
         if existing_mov is not None:
+            if (
+                existing_mov.direction != MovementDirection.OUT
+                or existing_mov.movement_type != movement_type
+                or existing_mov.location_id != location.id
+                or existing_mov.product_id != product.id
+                or existing_mov.variant_id != variant.id
+                or existing_mov.qty != qty_d
+            ):
+                raise IdempotencyConflictError(
+                    f"Idempotency key '{idempotency_key}' was already used for a different issue operation."
+                )
             return existing_mov, list(existing_mov.batch_allocations.select_related("batch"))
 
     balance = _lock_or_create_balance(location, product, variant)
@@ -439,6 +466,17 @@ def reserve_stock(
             organization=location.organization, idempotency_key=idempotency_key
         ).first()
         if existing is not None:
+            if (
+                existing.location_id != location.id
+                or existing.product_id != product.id
+                or existing.variant_id != variant.id
+                or existing.qty != qty_d
+                or existing.reference_type != reference_type
+                or existing.reference_id != str(reference_id or "")
+            ):
+                raise IdempotencyConflictError(
+                    f"Idempotency key '{idempotency_key}' was already used for a different reservation."
+                )
             return existing
 
     balance = _lock_or_create_balance(location, product, variant)
@@ -547,6 +585,14 @@ def post_transfer(
         .select_related("source_location", "dest_location", "transit_location", "source_warehouse", "dest_warehouse")
         .get(id=transfer.id)
     )
+    if idempotency_key:
+        holder = StockTransfer.objects.filter(
+            organization=trf.organization, idempotency_key=idempotency_key
+        ).exclude(id=trf.id).first()
+        if holder is not None:
+            raise IdempotencyConflictError(
+                f"Idempotency key '{idempotency_key}' was already used by transfer {holder.number}."
+            )
     if idempotency_key and trf.idempotency_key == idempotency_key and trf.status in (
         DocumentStatus.POSTED,
         DocumentStatus.IN_TRANSIT,
@@ -719,6 +765,14 @@ def post_adjustment(
         .select_related("warehouse", "location", "branch")
         .get(id=adjustment.id)
     )
+    if idempotency_key:
+        holder = StockAdjustment.objects.filter(
+            organization=adj.organization, idempotency_key=idempotency_key
+        ).exclude(id=adj.id).first()
+        if holder is not None:
+            raise IdempotencyConflictError(
+                f"Idempotency key '{idempotency_key}' was already used by adjustment {holder.number}."
+            )
     if idempotency_key and adj.idempotency_key == idempotency_key and adj.status == DocumentStatus.POSTED:
         return adj
     if adj.status != DocumentStatus.DRAFT:
@@ -849,6 +903,14 @@ def post_inventory_count(
         .select_related("warehouse", "location", "branch")
         .get(id=inv_count.id)
     )
+    if idempotency_key:
+        holder = InventoryCount.objects.filter(
+            organization=cnt.organization, idempotency_key=idempotency_key
+        ).exclude(id=cnt.id).first()
+        if holder is not None:
+            raise IdempotencyConflictError(
+                f"Idempotency key '{idempotency_key}' was already used by count {holder.number}."
+            )
     if idempotency_key and cnt.idempotency_key == idempotency_key and cnt.status == DocumentStatus.POSTED:
         return cnt
     if cnt.status not in (DocumentStatus.DRAFT, DocumentStatus.IN_PROGRESS):

@@ -119,6 +119,10 @@ export interface FinancialMetrics {
 }
 
 export interface LowStockSummaryItem {
+  row_key: string;
+  balance_id: string;
+  warehouse_id: string;
+  location_id: string;
   variant_id: string;
   product_name: string;
   sku: string;
