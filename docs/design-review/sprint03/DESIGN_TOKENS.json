@@ -1,0 +1,101 @@
+{
+  "designSystem": "Mise Caspian Ledger Modern",
+  "version": "0.3.0",
+  "colors": {
+    "canvas": {
+      "bgCanvas": "#F7F5F0",
+      "bgSurface": "#FFFFFF",
+      "bgSurfaceMuted": "#F0ECE3",
+      "bgSubtleToolbar": "#FCFBF8",
+      "bgTableHeader": "#FAF8F4",
+      "bgRowHover": "#FAF9F5",
+      "bgLiveFinanceCell": "#F6FBF9"
+    },
+    "rail": {
+      "bgRail": "#121923",
+      "bgRailElevated": "#1B2533",
+      "textOnRail": "#E7ECF2",
+      "textOnRailMuted": "#8C9AAB",
+      "textNavItem": "#B4BFCD",
+      "textGroupLabel": "#6B7A8C",
+      "activeNavBg": "rgba(14, 124, 102, 0.22)",
+      "activeNavIndicator": "#26B496",
+      "independencePillBg": "rgba(14, 124, 102, 0.16)",
+      "independencePillText": "#7EE2CA"
+    },
+    "borders": {
+      "subtle": "#E4DFD5",
+      "strong": "#CFC7B8",
+      "rowDivider": "#EFEBE3"
+    },
+    "text": {
+      "primary": "#141C24",
+      "secondary": "#515D6B",
+      "muted": "#768290"
+    },
+    "accents": {
+      "primary": "#0E7C66",
+      "primaryHover": "#0A6351",
+      "primarySoft": "#E6F4F0",
+      "warm": "#C86428",
+      "warmSoft": "#FBF0E8",
+      "warmBorder": "#F2CFB7",
+      "danger": "#B42318",
+      "dangerSoft": "#FEF3F2",
+      "dangerBorder": "#F5C2BE",
+      "info": "#1D4E89",
+      "infoSoft": "#E9F1FA",
+      "infoBorder": "#C5DBF2",
+      "hybridBg": "#EEF2EC",
+      "hybridText": "#2F5D3A",
+      "hybridBorder": "#CBDAC5"
+    }
+  },
+  "typography": {
+    "display": "'Space Grotesk', system-ui, -apple-system, sans-serif",
+    "body": "'IBM Plex Sans', system-ui, -apple-system, sans-serif",
+    "mono": "'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace",
+    "baseFontSize": "14px",
+    "baseLineHeight": 1.5,
+    "scales": {
+      "erpH1": "22px (600, -0.025em)",
+      "kpiValue": "24px (600, tabular-nums)",
+      "drawerH2": "16.5px (600)",
+      "panelH2": "13.5px (600)",
+      "tableBody": "12.75px",
+      "tableHeader": "11px uppercase (600, 0.05em)",
+      "badge": "12px (600)",
+      "navItem": "12.75px (500)",
+      "navGroupLabel": "10px uppercase (700, 0.08em)"
+    }
+  },
+  "layout": {
+    "sidebarWidth": "238px",
+    "sidebarPosition": "sticky, top 0, height 100vh",
+    "topbarPadding": "10px 24px",
+    "topbarPosition": "sticky, top 0, z-index 20",
+    "contentPadding": "20px 24px 36px",
+    "contentMaxWidth": "1400px",
+    "drawerWidth": "min(520px, 96vw)"
+  },
+  "radii": {
+    "sm": "6px",
+    "md": "10px",
+    "lg": "14px",
+    "pill": "999px"
+  },
+  "shadows": {
+    "card": "0 1px 2px rgba(18, 25, 35, 0.04), 0 4px 16px rgba(18, 25, 35, 0.03)",
+    "focus": "0 0 0 3px rgba(14, 124, 102, 0.18)",
+    "drawer": "-8px 0 32px rgba(18, 25, 35, 0.14)"
+  },
+  "transitions": {
+    "fast": "150ms cubic-bezier(0.2, 0.8, 0.2, 1)",
+    "fadeIn": "220ms cubic-bezier(0.2, 0.8, 0.2, 1)"
+  },
+  "breakpoints": {
+    "twoColCollapse": "1024px",
+    "sidebarStack": "900px",
+    "formGridCollapse": "720px"
+  }
+}

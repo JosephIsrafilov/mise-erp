@@ -1,0 +1,220 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Django 5.2 · PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: mise_core_ci
+          POSTGRES_USER: mise_ci
+          POSTGRES_PASSWORD: ci-synthetic-pg-password-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mise_ci -d mise_core_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MISE_SECRET_KEY: ci-synthetic-django-secret-key-not-for-production
+      MISE_DEBUG: "false"
+      MISE_DB_NAME: mise_core_ci
+      MISE_DB_USER: mise_ci
+      MISE_DB_PASSWORD: ci-synthetic-pg-password-only
+      MISE_DB_HOST: 127.0.0.1
+      MISE_DB_PORT: "5432"
+      MISE_ODOO_ADAPTER_ENABLED: "false"
+      MISE_DEMO_OWNER_PASSWORD: CiOwner!Pass2026
+      MISE_DEMO_MANAGER_PASSWORD: CiManager!Pass2026
+      MISE_DEMO_CASHIER_PASSWORD: CiCashier!Pass2026
+      MISE_DEMO_ACCOUNTANT_PASSWORD: CiAccountant!Pass2026
+      MISE_DEMO_OTHER_ORG_PASSWORD: CiOtherOrg!Pass2026
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Django system checks
+        run: python manage.py check
+
+      - name: Verify no pending migrations
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Apply migrations and verify idempotent demo seeds
+        run: |
+          python manage.py migrate --noinput
+          python manage.py seed_mise_demo
+          python manage.py seed_mise_demo
+          python manage.py seed_mise_catalog
+          python manage.py seed_mise_catalog
+
+      - name: Run pytest (includes FIFO, concurrency, RBAC, isolation & zero-Odoo-import AST check)
+        run: pytest -v
+
+  frontend:
+    name: Frontend (Angular 22 · Node 24)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npx tsc --noEmit -p tsconfig.app.json
+
+      - name: Production build
+        run: npm run build
+
+      - name: Existing frontend unit tests (none configured yet)
+        run: |
+          node -e "const p=require('./package.json'); console.log(p.scripts.test ? 'HAS_TEST' : 'No frontend test script configured in Sprint 03.1; browser E2E runs in the e2e job.');"
+
+  security:
+    name: Security (Gitleaks & Dependency Audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Secret scanning (Gitleaks full git history)
+        run: docker run --rm -v "${{ github.workspace }}:/repo" zricethezav/gitleaks:latest detect --source=/repo --redact
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python dependency audit (pip-audit)
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip-audit -r backend/requirements.txt --progress-spinner off
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Frontend dependency audit (npm audit)
+        working-directory: frontend
+        run: npm audit --audit-level=high
+
+  e2e:
+    name: E2E (Mise Core + Playwright Chromium)
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    env:
+      MISE_SECRET_KEY: ci-synthetic-e2e-secret-key-not-for-production
+      MISE_DEBUG: "false"
+      MISE_DB_NAME: mise_core
+      MISE_DB_USER: mise
+      MISE_DB_PASSWORD: ci-synthetic-e2e-db-password
+      MISE_AUTO_SEED: "true"
+      MISE_ODOO_ADAPTER_ENABLED: "false"
+      MISE_DEMO_OWNER_PASSWORD: CiOwner!Pass2026
+      MISE_DEMO_MANAGER_PASSWORD: CiManager!Pass2026
+      MISE_DEMO_CASHIER_PASSWORD: CiCashier!Pass2026
+      MISE_DEMO_ACCOUNTANT_PASSWORD: CiAccountant!Pass2026
+      MISE_DEMO_OTHER_ORG_PASSWORD: CiOtherOrg!Pass2026
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Write synthetic CI .env
+        run: |
+          cat > .env <<'EOF'
+          MISE_SECRET_KEY=ci-synthetic-e2e-secret-key-not-for-production
+          MISE_DEBUG=false
+          MISE_DB_NAME=mise_core
+          MISE_DB_USER=mise
+          MISE_DB_PASSWORD=ci-synthetic-e2e-db-password
+          MISE_AUTO_SEED=true
+          MISE_ODOO_ADAPTER_ENABLED=false
+          MISE_DEMO_OWNER_PASSWORD=CiOwner!Pass2026
+          MISE_DEMO_MANAGER_PASSWORD=CiManager!Pass2026
+          MISE_DEMO_CASHIER_PASSWORD=CiCashier!Pass2026
+          MISE_DEMO_ACCOUNTANT_PASSWORD=CiAccountant!Pass2026
+          MISE_DEMO_OTHER_ORG_PASSWORD=CiOtherOrg!Pass2026
+          EOF
+
+      - name: Build and start independent Mise Core (no Odoo container)
+        run: docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env up -d --build
+
+      - name: Wait for backend and frontend healthchecks
+        run: |
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8000/api/v1/health/ && curl -fsS http://127.0.0.1:4200/healthz; then
+              echo "Mise Core healthy"
+              break
+            fi
+            sleep 3
+          done
+          curl -fsS http://127.0.0.1:8000/api/v1/health/
+          curl -fsS http://127.0.0.1:4200/healthz
+
+      - name: Install Playwright and Chromium
+        run: |
+          python -m pip install --upgrade pip playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Sprint 03 browser E2E regression
+        run: python scripts/test_sprint03_e2e.py --base-url http://127.0.0.1:4200 --screenshots-dir /tmp/mise-e2e-s03
+
+      - name: Sprint 02 browser E2E regression
+        run: python scripts/test_browser_e2e.py --base-url http://127.0.0.1:4200 --screenshots-dir /tmp/mise-e2e-s02
+
+      - name: Upload E2E screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure-screenshots
+          path: |
+            /tmp/mise-e2e-s02
+            /tmp/mise-e2e-s03
+          if-no-files-found: ignore
+
+      - name: Teardown disposable CI stack
+        if: always()
+        run: docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env down -v

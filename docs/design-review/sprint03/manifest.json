@@ -1,0 +1,424 @@
+{
+  "captured_count": 69,
+  "missing_unimplemented": [
+    "38. Supplier details drawer (not implemented yet — directory table only)",
+    "47. Confirmation dialogs (no modal confirm dialogs implemented yet)",
+    "49. Collapsed sidebar (sidebar is fixed-width / stacked on mobile; collapse toggle not implemented yet)"
+  ],
+  "screenshots": [
+    {
+      "file": "desktop/01_login.png",
+      "screen": "01. Login",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/02_login_validation_error.png",
+      "screen": "02. Login validation errors",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/03_dashboard_owner.png",
+      "screen": "03. Owner dashboard",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/48_expanded_sidebar.png",
+      "screen": "48. Expanded sidebar",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/07_company_selector.png",
+      "screen": "07. Company selector (topbar state)",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/08_branch_selector.png",
+      "screen": "08. Branch selector (topbar state)",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/09_language_selector_az.png",
+      "screen": "09. Language selector",
+      "viewport": "1920x1080",
+      "lang": "az"
+    },
+    {
+      "file": "desktop/46_topbar_selectors.png",
+      "screen": "46. Dropdown menus (native select controls)",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/10_organization.png",
+      "screen": "10. Organization",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/11_business_profile.png",
+      "screen": "11. Business Profile",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/12_business_mode_selector.png",
+      "screen": "12. Business mode selector",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/13_industry_templates.png",
+      "screen": "13. Industry templates",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/14_dynamic_category_creation.png",
+      "screen": "14. Dynamic category creation",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/15_user_settings.png",
+      "screen": "15. User Settings",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/44_loading_state_skeleton.png",
+      "screen": "44. Loading state (real skeleton)",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/16_catalog_products.png",
+      "screen": "16. Products list",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/17_product_creation.png",
+      "screen": "17. Product creation drawer",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/45_validation_errors.png",
+      "screen": "45. Validation errors (empty product save)",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/43_empty_state.png",
+      "screen": "43. Empty state",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/26_product_search_filters.png",
+      "screen": "26. Product search and filters",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/18_product_editing_drawer.png",
+      "screen": "18. Product editing drawer",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/19_product_variants_and_21_barcodes.png",
+      "screen": "19/21. Product variants & barcodes",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/22_categories.png",
+      "screen": "22. Categories",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/20_product_attributes.png",
+      "screen": "20. Product attributes",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/23_brands.png",
+      "screen": "23. Brands",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/24_units_of_measure.png",
+      "screen": "24. Units of measure",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/25_price_lists.png",
+      "screen": "25. Price lists",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/27_stock_balances.png",
+      "screen": "27. Stock balances",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/28_fifo_batches.png",
+      "screen": "28. FIFO batches",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/29_reservations.png",
+      "screen": "29. Reservations",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/30_stock_movements.png",
+      "screen": "30. Stock movements",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/31_goods_receipts.png",
+      "screen": "31. Goods receipts",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/32_transfers.png",
+      "screen": "32. Transfers",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/33_transfer_creation.png",
+      "screen": "33. Transfer creation",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/34_adjustments.png",
+      "screen": "34. Adjustments",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/35_inventory_counts.png",
+      "screen": "35. Inventory counts",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/36_inventory_count_creation.png",
+      "screen": "36. Inventory count creation",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/37_suppliers.png",
+      "screen": "37. Suppliers",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/39_purchase_orders.png",
+      "screen": "39. Purchase orders",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/40_purchase_order_creation.png",
+      "screen": "40. Purchase order creation",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/41_partial_receipt.png",
+      "screen": "41. Partial receipt (PO-TIRE-001)",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/42_purchase_history.png",
+      "screen": "42. Purchase history",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "localization/dashboard_az.png",
+      "screen": "Dashboard (AZ)",
+      "viewport": "1440x900",
+      "lang": "az"
+    },
+    {
+      "file": "localization/catalog_products_az.png",
+      "screen": "Catalog (AZ)",
+      "viewport": "1440x900",
+      "lang": "az"
+    },
+    {
+      "file": "localization/inventory_balances_az.png",
+      "screen": "Inventory (AZ)",
+      "viewport": "1440x900",
+      "lang": "az"
+    },
+    {
+      "file": "localization/dashboard_en.png",
+      "screen": "Dashboard (EN)",
+      "viewport": "1440x900",
+      "lang": "en"
+    },
+    {
+      "file": "localization/catalog_products_en.png",
+      "screen": "Catalog (EN)",
+      "viewport": "1440x900",
+      "lang": "en"
+    },
+    {
+      "file": "localization/inventory_balances_en.png",
+      "screen": "Inventory (EN)",
+      "viewport": "1440x900",
+      "lang": "en"
+    },
+    {
+      "file": "desktop/04_dashboard_manager.png",
+      "screen": "04. Manager dashboard",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/05_dashboard_cashier.png",
+      "screen": "05. Cashier dashboard",
+      "viewport": "1920x1080",
+      "lang": "ru"
+    },
+    {
+      "file": "desktop/06_dashboard_accountant.png",
+      "screen": "06. Accountant dashboard",
+      "viewport": "1920x1080",
+      "lang": "az/ru"
+    },
+    {
+      "file": "laptop/dashboard.png",
+      "screen": "Dashboard (laptop)",
+      "viewport": "1440x900",
+      "lang": "ru"
+    },
+    {
+      "file": "laptop/catalog_products.png",
+      "screen": "Catalog (laptop)",
+      "viewport": "1440x900",
+      "lang": "ru"
+    },
+    {
+      "file": "laptop/product_card_drawer.png",
+      "screen": "Product Drawer (laptop)",
+      "viewport": "1440x900",
+      "lang": "ru"
+    },
+    {
+      "file": "laptop/inventory_balances.png",
+      "screen": "Inventory (laptop)",
+      "viewport": "1440x900",
+      "lang": "ru"
+    },
+    {
+      "file": "laptop/purchasing_orders.png",
+      "screen": "Purchasing (laptop)",
+      "viewport": "1440x900",
+      "lang": "ru"
+    },
+    {
+      "file": "laptop/navigation_and_profile.png",
+      "screen": "Navigation (laptop)",
+      "viewport": "1440x900",
+      "lang": "ru"
+    },
+    {
+      "file": "tablet/dashboard.png",
+      "screen": "Dashboard (tablet)",
+      "viewport": "1024x768",
+      "lang": "ru"
+    },
+    {
+      "file": "tablet/catalog_products.png",
+      "screen": "Catalog (tablet)",
+      "viewport": "1024x768",
+      "lang": "ru"
+    },
+    {
+      "file": "tablet/product_card_drawer.png",
+      "screen": "Product Drawer (tablet)",
+      "viewport": "1024x768",
+      "lang": "ru"
+    },
+    {
+      "file": "tablet/inventory_balances.png",
+      "screen": "Inventory (tablet)",
+      "viewport": "1024x768",
+      "lang": "ru"
+    },
+    {
+      "file": "tablet/purchasing_orders.png",
+      "screen": "Purchasing (tablet)",
+      "viewport": "1024x768",
+      "lang": "ru"
+    },
+    {
+      "file": "tablet/navigation_and_profile.png",
+      "screen": "Navigation (tablet)",
+      "viewport": "1024x768",
+      "lang": "ru"
+    },
+    {
+      "file": "mobile/dashboard.png",
+      "screen": "Dashboard (mobile)",
+      "viewport": "390x844",
+      "lang": "ru"
+    },
+    {
+      "file": "mobile/catalog_products.png",
+      "screen": "Catalog (mobile)",
+      "viewport": "390x844",
+      "lang": "ru"
+    },
+    {
+      "file": "mobile/product_card_drawer.png",
+      "screen": "Product Drawer (mobile)",
+      "viewport": "390x844",
+      "lang": "ru"
+    },
+    {
+      "file": "mobile/inventory_balances.png",
+      "screen": "Inventory (mobile)",
+      "viewport": "390x844",
+      "lang": "ru"
+    },
+    {
+      "file": "mobile/purchasing_orders.png",
+      "screen": "Purchasing (mobile)",
+      "viewport": "390x844",
+      "lang": "ru"
+    },
+    {
+      "file": "mobile/navigation_and_profile.png",
+      "screen": "Navigation (mobile)",
+      "viewport": "390x844",
+      "lang": "ru"
+    }
+  ]
+}

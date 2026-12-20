@@ -30,3 +30,4 @@ backend/staticfiles/
 coverage/
 htmlcov/
 *.log
+*.zip
