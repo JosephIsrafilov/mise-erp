@@ -10,6 +10,7 @@ import {
   Organization,
   TenantContextResponse,
 } from './models';
+import { BranchSwitchGuard, canSwitchScope } from './variant-picker.logic';
 
 const COMPANY_KEY = 'mise_company_id';
 const BRANCH_KEY = 'mise_branch_id';
@@ -17,6 +18,7 @@ const BRANCH_KEY = 'mise_branch_id';
 @Injectable({ providedIn: 'root' })
 export class TenantService {
   private readonly http = inject(HttpClient);
+  private readonly guards = new Set<BranchSwitchGuard>();
 
   readonly loaded = signal(false);
   readonly organizations = signal<Organization[]>([]);
@@ -26,6 +28,8 @@ export class TenantService {
 
   readonly selectedCompanyId = signal<string>(localStorage.getItem(COMPANY_KEY) ?? '');
   readonly selectedBranchId = signal<string>(localStorage.getItem(BRANCH_KEY) ?? '');
+  /** Monotonic counter bumped on every committed company/branch change to invalidate stale requests. */
+  readonly scopeVersion = signal(0);
 
   readonly activeOrganization = computed<Organization | null>(
     () => this.organizations()[0] ?? null
@@ -78,6 +82,11 @@ export class TenantService {
     return this.activePermissions().has(code);
   }
 
+  registerSwitchGuard(guard: BranchSwitchGuard): () => void {
+    this.guards.add(guard);
+    return () => this.guards.delete(guard);
+  }
+
   loadContext(): Observable<TenantContextResponse> {
     return this.http.get<TenantContextResponse>('/api/v1/tenancy/context/').pipe(
       tap((ctx) => {
@@ -107,16 +116,25 @@ export class TenantService {
     );
   }
 
-  selectCompany(companyId: string): void {
+  selectCompany(companyId: string): boolean {
+    if (!canSwitchScope(this.selectedCompanyId(), companyId, this.guards)) {
+      return false;
+    }
     this.selectedCompanyId.set(companyId);
     localStorage.setItem(COMPANY_KEY, companyId);
     const firstBranch = this.branches().find((b) => b.company === companyId);
     if (firstBranch) {
-      this.selectBranch(firstBranch.id);
+      this.selectedBranchId.set(firstBranch.id);
+      localStorage.setItem(BRANCH_KEY, firstBranch.id);
     }
+    this.scopeVersion.update((v) => v + 1);
+    return true;
   }
 
-  selectBranch(branchId: string): void {
+  selectBranch(branchId: string): boolean {
+    if (!canSwitchScope(this.selectedBranchId(), branchId, this.guards)) {
+      return false;
+    }
     this.selectedBranchId.set(branchId);
     localStorage.setItem(BRANCH_KEY, branchId);
     const branch = this.branches().find((b) => b.id === branchId);
@@ -124,6 +142,8 @@ export class TenantService {
       this.selectedCompanyId.set(branch.company);
       localStorage.setItem(COMPANY_KEY, branch.company);
     }
+    this.scopeVersion.update((v) => v + 1);
+    return true;
   }
 
   patchBranchProfileLocal(branchId: string, summary: BusinessProfileSummary): void {
@@ -133,6 +153,7 @@ export class TenantService {
   }
 
   reset(): void {
+    this.guards.clear();
     this.loaded.set(false);
     this.organizations.set([]);
     this.companies.set([]);
@@ -140,6 +161,7 @@ export class TenantService {
     this.memberships.set([]);
     this.selectedCompanyId.set('');
     this.selectedBranchId.set('');
+    this.scopeVersion.update((v) => v + 1);
     localStorage.removeItem(COMPANY_KEY);
     localStorage.removeItem(BRANCH_KEY);
   }

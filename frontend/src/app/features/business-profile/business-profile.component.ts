@@ -1,4 +1,4 @@
-import { Component, effect, inject, signal } from '@angular/core';
+import { Component, OnDestroy, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   LucideCheck,
@@ -40,15 +40,15 @@ import { TenantService } from '../../core/tenant.service';
     LucideInfo,
   ],
   template: `
-    <div class="page fade-in">
-      <div class="page-head">
+    <div class="erp-page fade-in">
+      <div class="erp-header">
         <div>
           <h1>{{ 'PROFILE.TITLE' | translate }}</h1>
           <p>{{ 'PROFILE.SUBTITLE' | translate }}</p>
         </div>
         <button
           type="button"
-          class="mise-btn mise-btn-primary"
+          class="mise-btn mise-btn-primary erp-btn-sm"
           data-testid="save-profile-btn"
           [disabled]="!canManageProfile() || saving()"
           (click)="saveProfile()"
@@ -60,22 +60,28 @@ import { TenantService } from '../../core/tenant.service';
 
       @if (!canManageProfile()) {
         <div class="mise-alert mise-alert-warm" data-testid="profile-readonly-notice">
-          <svg lucideLock [size]="16"></svg>
-          <span>{{ 'PROFILE.READ_ONLY_NOTICE' | translate }}</span>
+          <div class="mise-alert-body">
+            <svg lucideLock [size]="16" style="flex-shrink:0;margin-top:1px"></svg>
+            <span>{{ 'PROFILE.READ_ONLY_NOTICE' | translate }}</span>
+          </div>
         </div>
       }
 
       @if (toastKey()) {
-        <div class="mise-alert mise-alert-success" data-testid="profile-saved-toast">
-          <svg lucideCheck [size]="16"></svg>
-          <span>{{ toastKey() | translate }}</span>
+        <div class="mise-alert mise-alert-success" role="status" data-testid="profile-saved-toast">
+          <div class="mise-alert-body">
+            <svg lucideCheck [size]="16" style="flex-shrink:0;margin-top:1px"></svg>
+            <span>{{ toastKey() | translate }}</span>
+          </div>
         </div>
       }
 
       @if (errorKey()) {
-        <div class="mise-alert mise-alert-danger">
-          <svg lucideInfo [size]="16"></svg>
-          <span>{{ errorKey() | translate }}</span>
+        <div class="mise-alert mise-alert-danger" role="alert">
+          <div class="mise-alert-body">
+            <svg lucideInfo [size]="16" style="flex-shrink:0;margin-top:1px"></svg>
+            <span>{{ errorKey() | translate }}</span>
+          </div>
         </div>
       }
 
@@ -99,7 +105,7 @@ import { TenantService } from '../../core/tenant.service';
                   @default { <svg lucideLayers [size]="20"></svg> }
                 }
               </div>
-              <div class="mode-title">{{ i18n.pick(mode.labels, mode.code) }}</div>
+              <div class="mode-title">{{ 'MODES.' + mode.code | translate }}</div>
               <div class="mode-desc">{{ i18n.pick(mode.description) }}</div>
             </button>
           }
@@ -150,6 +156,38 @@ import { TenantService } from '../../core/tenant.service';
         </div>
       </section>
 
+      @if (canManageProfile()) {
+        <section class="mise-card preview-card" [class.has-changes]="hasPendingChanges()" data-testid="profile-preview-changes">
+          <h2>{{ 'PROFILE.PREVIEW_TITLE' | translate }}</h2>
+          @if (!hasPendingChanges()) {
+            <p class="section-sub">{{ 'PROFILE.PREVIEW_EMPTY' | translate }}</p>
+          } @else {
+            <ul class="preview-list">
+              @if (selectedMode() !== initialMode()) {
+                <li>
+                  <strong>{{ 'PROFILE.PREVIEW_MODE' | translate }}:</strong>
+                  {{ 'MODES.' + initialMode() | translate }} → <strong>{{ 'MODES.' + selectedMode() | translate }}</strong>
+                </li>
+              }
+              @if (selectedTemplate() !== initialTemplate()) {
+                <li>
+                  <strong>{{ 'PROFILE.PREVIEW_TEMPLATE' | translate }}:</strong>
+                  {{ templateLabel(initialTemplate()) }} → <strong>{{ templateLabel(selectedTemplate()) }}</strong>
+                </li>
+              }
+              @if (changedFlags().length > 0) {
+                <li>
+                  <strong>{{ 'PROFILE.PREVIEW_FLAGS' | translate }}:</strong>
+                  @for (cf of changedFlags(); track cf; let last = $last) {
+                    <span>{{ 'PROFILE.FLAGS.' + cf | translate }} ({{ featureFlags()[cf] ? ('COMMON.YES' | translate) : ('COMMON.NO' | translate) }}){{ last ? '' : ', ' }}</span>
+                  }
+                </li>
+              }
+            </ul>
+          }
+        </section>
+      }
+
       <section class="mise-card">
         <div class="section-head">
           <div>
@@ -169,10 +207,10 @@ import { TenantService } from '../../core/tenant.service';
                 <button
                   type="button"
                   class="icon-del"
-                  [title]="'PROFILE.CAT_DELETE' | translate"
+                  [attr.aria-label]="'PROFILE.CAT_DELETE' | translate"
                   (click)="removeCategory(cat.id)"
                 >
-                  <svg lucideTrash [size]="14"></svg>
+                  <svg lucideTrash [size]="15"></svg>
                 </button>
               }
             </div>
@@ -181,36 +219,10 @@ import { TenantService } from '../../core/tenant.service';
 
         @if (canManageCategories()) {
           <form class="add-cat-form" data-testid="add-category-form" (ngSubmit)="addCategory()">
-            <input
-              class="mise-input"
-              name="catCode"
-              required
-              data-testid="cat-code-input"
-              [placeholder]="'PROFILE.CAT_CODE' | translate"
-              [(ngModel)]="newCatCode"
-            />
-            <input
-              class="mise-input"
-              name="catRu"
-              required
-              data-testid="cat-ru-input"
-              [placeholder]="'PROFILE.CAT_NAME_RU' | translate"
-              [(ngModel)]="newCatRu"
-            />
-            <input
-              class="mise-input"
-              name="catAz"
-              data-testid="cat-az-input"
-              [placeholder]="'PROFILE.CAT_NAME_AZ' | translate"
-              [(ngModel)]="newCatAz"
-            />
-            <input
-              class="mise-input"
-              name="catEn"
-              data-testid="cat-en-input"
-              [placeholder]="'PROFILE.CAT_NAME_EN' | translate"
-              [(ngModel)]="newCatEn"
-            />
+            <input class="mise-input" name="catCode" required data-testid="cat-code-input" [placeholder]="'PROFILE.CAT_CODE' | translate" [(ngModel)]="newCatCode" />
+            <input class="mise-input" name="catRu" required data-testid="cat-ru-input" [placeholder]="'PROFILE.CAT_NAME_RU' | translate" [(ngModel)]="newCatRu" />
+            <input class="mise-input" name="catAz" data-testid="cat-az-input" [placeholder]="'PROFILE.CAT_NAME_AZ' | translate" [(ngModel)]="newCatAz" />
+            <input class="mise-input" name="catEn" data-testid="cat-en-input" [placeholder]="'PROFILE.CAT_NAME_EN' | translate" [(ngModel)]="newCatEn" />
             <select class="mise-select" name="catMode" [(ngModel)]="newCatMode">
               <option value="retail">{{ 'MODES.retail' | translate }}</option>
               <option value="restaurant">{{ 'MODES.restaurant' | translate }}</option>
@@ -227,218 +239,79 @@ import { TenantService } from '../../core/tenant.service';
     </div>
   `,
   styles: `
-    .page {
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-    }
-
-    .page-head {
-      display: flex;
-      align-items: flex-end;
-      justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
-    }
-
-    .page-head h1 {
-      font-size: 26px;
-      margin-bottom: 4px;
-    }
-
-    .page-head p {
-      margin: 0;
-      color: var(--text-secondary);
-    }
-
-    h2 {
-      font-size: 16px;
-      margin-bottom: 14px;
-    }
-
+    h2 { margin-bottom: 12px; }
     .section-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
     }
+    .section-head h2 { margin-bottom: 0; }
+    .section-sub { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; }
+    .checkbox-inline { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
 
-    .section-head h2 {
-      margin-bottom: 0;
-    }
-
-    .section-sub {
-      margin: 4px 0 0;
-      color: var(--text-secondary);
-      font-size: 13px;
-    }
-
-    .checkbox-inline {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      font-size: 12.5px;
-      color: var(--text-secondary);
-      cursor: pointer;
-    }
-
+    /* Desktop 4x1, Tablet 2x2 (avoids 3+1 orphan row), Phone 1x4 or 2x2 */
     .mode-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 12px;
+    }
+
+    @media (max-width: 1279px) {
+      .mode-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 479px) {
+      .mode-grid {
+        grid-template-columns: 1fr;
+      }
     }
 
     .mode-card {
       text-align: left;
       background: var(--bg-canvas);
-      border: 1.5px solid var(--border-subtle);
-      border-radius: 12px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
       padding: 16px;
       cursor: pointer;
       display: flex;
       flex-direction: column;
-      gap: 7px;
+      gap: 8px;
       transition: border-color var(--transition-fast), background var(--transition-fast);
     }
+    .mode-card:hover:not(:disabled) { border-color: var(--border-strong); }
+    .mode-card.selected { border-color: var(--accent-primary); box-shadow: inset 0 0 0 1px var(--accent-primary); background: var(--accent-primary-soft); }
+    .mode-card:disabled { cursor: not-allowed; opacity: 0.72; }
+    .mode-icon { color: var(--accent-primary); }
+    .mode-title { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+    .mode-desc { font-size: 12.5px; color: var(--text-secondary); line-height: 18px; }
 
-    .mode-card:hover:not(:disabled) {
-      border-color: var(--border-strong);
-    }
+    .tmpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+    .tmpl-card { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-surface); cursor: pointer; text-align: left; }
+    .tmpl-card.selected { border-color: var(--accent-primary); box-shadow: inset 0 0 0 1px var(--accent-primary); background: var(--accent-primary-soft); }
+    .tmpl-card:disabled { cursor: not-allowed; opacity: 0.75; }
+    .tmpl-name { font-weight: 600; font-size: 14px; color: var(--text-primary); }
 
-    .mode-card.selected {
-      border-color: var(--accent-primary);
-      background: var(--accent-primary-soft);
-    }
+    .flags-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
+    .flag-item { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-canvas); cursor: pointer; font-weight: 500; }
+    .flag-item.disabled { opacity: 0.68; cursor: not-allowed; }
 
-    .mode-card:disabled {
-      cursor: not-allowed;
-      opacity: 0.72;
-    }
+    .preview-card.has-changes { border-color: var(--accent-primary); background: #f4faf8; }
+    .preview-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 
-    .mode-icon {
-      color: var(--accent-primary);
-    }
-
-    .mode-title {
-      font-family: var(--font-display);
-      font-size: 15.5px;
-      font-weight: 700;
-      color: var(--text-primary);
-    }
-
-    .mode-desc {
-      font-size: 12.5px;
-      color: var(--text-secondary);
-      line-height: 1.4;
-    }
-
-    .tmpl-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
-      gap: 10px;
-    }
-
-    .tmpl-card {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 8px;
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1.5px solid var(--border-subtle);
-      background: var(--bg-surface);
-      cursor: pointer;
-      text-align: left;
-    }
-
-    .tmpl-card.selected {
-      border-color: var(--accent-primary);
-      background: var(--accent-primary-soft);
-    }
-
-    .tmpl-card:disabled {
-      cursor: not-allowed;
-      opacity: 0.75;
-    }
-
-    .tmpl-name {
-      font-weight: 600;
-      font-size: 13.5px;
-      color: var(--text-primary);
-    }
-
-    .flags-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 10px;
-    }
-
-    .flag-item {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-canvas);
-      cursor: pointer;
-      font-weight: 500;
-    }
-
-    .flag-item.disabled {
-      opacity: 0.68;
-      cursor: not-allowed;
-    }
-
-    .cat-chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      margin-bottom: 16px;
-    }
-
-    .cat-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      padding: 8px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border-subtle);
-      background: var(--bg-canvas);
-    }
-
-    .chip-code {
-      display: block;
-      font-size: 11px;
-      color: var(--text-muted);
-    }
-
-    .icon-del {
-      border: none;
-      background: transparent;
-      color: var(--text-muted);
-      cursor: pointer;
-      padding: 4px;
-      border-radius: 4px;
-    }
-
-    .icon-del:hover {
-      color: var(--accent-danger);
-      background: var(--accent-danger-soft);
-    }
-
-    .add-cat-form {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 10px;
-      padding-top: 14px;
-      border-top: 1px solid var(--border-subtle);
-    }
+    .cat-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .cat-chip { display: inline-flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-canvas); }
+    .chip-code { display: block; font-size: 11px; color: var(--text-secondary); }
+    .icon-del { border: none; background: transparent; color: var(--text-secondary); cursor: pointer; min-width: 32px; min-height: 32px; border-radius: 6px; display: inline-grid; place-items: center; }
+    .icon-del:hover { color: var(--accent-danger); background: var(--accent-danger-soft); }
+    .add-cat-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
   `,
 })
-export class BusinessProfileComponent {
+export class BusinessProfileComponent implements OnDestroy {
   private readonly api = inject(ApiService);
   readonly tenant = inject(TenantService);
   readonly i18n = inject(I18nService);
@@ -446,6 +319,10 @@ export class BusinessProfileComponent {
   readonly modes = signal<ModeMeta[]>([]);
   readonly templates = signal<IndustryTemplateMeta[]>([]);
   readonly categories = signal<CategoryConfig[]>([]);
+
+  readonly initialMode = signal<BusinessMode>('retail');
+  readonly initialTemplate = signal<string>('general_store');
+  readonly initialFlags = signal<Record<string, boolean>>({});
 
   readonly selectedMode = signal<BusinessMode>('retail');
   readonly selectedTemplate = signal<string>('general_store');
@@ -463,8 +340,20 @@ export class BusinessProfileComponent {
     'expiry_dates',
   ];
 
+  readonly changedFlags = computed(() =>
+    this.flagKeys.filter((k) => Boolean(this.featureFlags()[k]) !== Boolean(this.initialFlags()[k]))
+  );
+
+  readonly hasPendingChanges = computed(
+    () =>
+      this.selectedMode() !== this.initialMode() ||
+      this.selectedTemplate() !== this.initialTemplate() ||
+      this.changedFlags().length > 0
+  );
+
   applyDefaults = false;
   private lastLoadedBranchId = '';
+  private readonly removeGuard: () => void;
   newCatCode = '';
   newCatRu = '';
   newCatAz = '';
@@ -480,6 +369,20 @@ export class BusinessProfileComponent {
   }
 
   constructor() {
+    this.removeGuard = this.tenant.registerSwitchGuard({
+      allowSwitch: () => {
+        if (!this.canManageProfile() || !this.hasPendingChanges()) return true;
+        const l = this.i18n.currentLang();
+        const msg =
+          l === 'az'
+            ? 'Yadda saxlanmamış profil dəyişiklikləri var. Yenə də filialı dəyişmək istəyirsiniz?'
+            : l === 'en'
+              ? 'You have unsaved profile changes. Switch branch anyway?'
+              : 'Есть несохранённые изменения профиля. Переключить филиал без сохранения?';
+        return typeof window !== 'undefined' ? window.confirm(msg) : true;
+      },
+    });
+
     this.api.getTemplates().subscribe({
       next: (reg) => {
         this.modes.set(reg.modes);
@@ -491,10 +394,15 @@ export class BusinessProfileComponent {
       const branch = this.tenant.activeBranch();
       if (!branch || branch.id === this.lastLoadedBranchId) return;
       this.lastLoadedBranchId = branch.id;
+      const expectedBranchId = branch.id;
       this.toastKey.set('');
       this.errorKey.set('');
       this.api.getBranchProfile(branch.id).subscribe({
         next: (profile) => {
+          if (this.tenant.activeBranch()?.id !== expectedBranchId) return;
+          this.initialMode.set(profile.mode);
+          this.initialTemplate.set(profile.template_code);
+          this.initialFlags.set({ ...profile.feature_flags });
           this.selectedMode.set(profile.mode);
           this.selectedTemplate.set(profile.template_code);
           this.featureFlags.set({ ...profile.feature_flags });
@@ -505,9 +413,22 @@ export class BusinessProfileComponent {
     });
   }
 
+  ngOnDestroy(): void {
+    this.removeGuard();
+  }
+
+  templateLabel(code: string): string {
+    const t = this.templates().find((x) => x.code === code);
+    return t ? this.i18n.pick(t.labels, code) : code;
+  }
+
   private loadCategories(branchId: string): void {
     this.api.getCategories(branchId).subscribe({
-      next: (items) => this.categories.set(items),
+      next: (items) => {
+        if (this.tenant.activeBranch()?.id === branchId) {
+          this.categories.set(items);
+        }
+      },
     });
   }
 
@@ -530,7 +451,7 @@ export class BusinessProfileComponent {
 
   saveProfile(): void {
     const branch = this.tenant.activeBranch();
-    if (!branch) return;
+    if (!branch || this.saving()) return;
     this.saving.set(true);
     this.toastKey.set('');
     this.errorKey.set('');
@@ -545,6 +466,9 @@ export class BusinessProfileComponent {
       .subscribe({
         next: (updated) => {
           this.saving.set(false);
+          this.initialMode.set(updated.mode);
+          this.initialTemplate.set(updated.template_code);
+          this.initialFlags.set({ ...updated.feature_flags });
           this.selectedMode.set(updated.mode);
           this.selectedTemplate.set(updated.template_code);
           this.featureFlags.set({ ...updated.feature_flags });

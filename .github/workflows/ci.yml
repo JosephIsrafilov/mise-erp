@@ -167,9 +167,8 @@ jobs:
       - name: Production build
         run: npm run build
 
-      - name: Existing frontend unit tests (none configured yet)
-        run: |
-          node -e "const p=require('./package.json'); console.log(p.scripts.test ? 'HAS_TEST' : 'No frontend test script configured in Sprint 03.1; browser E2E runs in the e2e job.');"
+      - name: Frontend unit tests (formatter, variant picker, branch switch, i18n hygiene)
+        run: npm test
 
   security:
     name: Security (Gitleaks & Dependency Audit)
