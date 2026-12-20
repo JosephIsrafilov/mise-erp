@@ -23,3 +23,10 @@ node_modules/
 .idea/
 .vscode/
 .DS_Store
+.angular/
+frontend/dist/
+backend/staticfiles/
+*.sqlite3
+coverage/
+htmlcov/
+*.log

@@ -1,0 +1,146 @@
+import { HttpClient } from '@angular/common/http';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { Observable, tap } from 'rxjs';
+
+import {
+  Branch,
+  BusinessProfileSummary,
+  Company,
+  MembershipSummary,
+  Organization,
+  TenantContextResponse,
+} from './models';
+
+const COMPANY_KEY = 'mise_company_id';
+const BRANCH_KEY = 'mise_branch_id';
+
+@Injectable({ providedIn: 'root' })
+export class TenantService {
+  private readonly http = inject(HttpClient);
+
+  readonly loaded = signal(false);
+  readonly organizations = signal<Organization[]>([]);
+  readonly companies = signal<Company[]>([]);
+  readonly branches = signal<Branch[]>([]);
+  readonly memberships = signal<MembershipSummary[]>([]);
+
+  readonly selectedCompanyId = signal<string>(localStorage.getItem(COMPANY_KEY) ?? '');
+  readonly selectedBranchId = signal<string>(localStorage.getItem(BRANCH_KEY) ?? '');
+
+  readonly activeOrganization = computed<Organization | null>(
+    () => this.organizations()[0] ?? null
+  );
+
+  readonly filteredBranches = computed<Branch[]>(() => {
+    const companyId = this.selectedCompanyId();
+    const all = this.branches();
+    if (!companyId) return all;
+    return all.filter((b) => b.company === companyId);
+  });
+
+  readonly activeCompany = computed<Company | null>(() => {
+    const id = this.selectedCompanyId();
+    return this.companies().find((c) => c.id === id) ?? this.companies()[0] ?? null;
+  });
+
+  readonly activeBranch = computed<Branch | null>(() => {
+    const id = this.selectedBranchId();
+    const inCompany = this.filteredBranches();
+    return inCompany.find((b) => b.id === id) ?? inCompany[0] ?? null;
+  });
+
+  readonly activePermissions = computed<Set<string>>(() => {
+    const branch = this.activeBranch();
+    const perms = new Set<string>();
+    for (const m of this.memberships()) {
+      if (branch && m.organization_id !== branch.organization) continue;
+      if (branch) {
+        const companyOk = m.all_companies || m.company_ids.includes(branch.company);
+        const branchOk = m.all_branches ? companyOk : m.branch_ids.includes(branch.id);
+        if (!branchOk) continue;
+      }
+      for (const p of m.permissions) perms.add(p);
+    }
+    return perms;
+  });
+
+  readonly activeRoleCodes = computed<string[]>(() => {
+    const branch = this.activeBranch();
+    const roles = new Set<string>();
+    for (const m of this.memberships()) {
+      if (branch && m.organization_id !== branch.organization) continue;
+      roles.add(m.role_code);
+    }
+    return Array.from(roles);
+  });
+
+  hasPermission(code: string): boolean {
+    return this.activePermissions().has(code);
+  }
+
+  loadContext(): Observable<TenantContextResponse> {
+    return this.http.get<TenantContextResponse>('/api/v1/tenancy/context/').pipe(
+      tap((ctx) => {
+        this.organizations.set(ctx.organizations);
+        this.companies.set(ctx.companies);
+        this.branches.set(ctx.branches);
+        this.memberships.set(ctx.memberships);
+
+        const validCompany =
+          ctx.companies.find((c) => c.id === this.selectedCompanyId()) ?? ctx.companies[0];
+        if (validCompany) {
+          this.selectedCompanyId.set(validCompany.id);
+          localStorage.setItem(COMPANY_KEY, validCompany.id);
+        }
+
+        const companyBranches = ctx.branches.filter(
+          (b) => !validCompany || b.company === validCompany.id
+        );
+        const validBranch =
+          companyBranches.find((b) => b.id === this.selectedBranchId()) ?? companyBranches[0];
+        if (validBranch) {
+          this.selectedBranchId.set(validBranch.id);
+          localStorage.setItem(BRANCH_KEY, validBranch.id);
+        }
+        this.loaded.set(true);
+      })
+    );
+  }
+
+  selectCompany(companyId: string): void {
+    this.selectedCompanyId.set(companyId);
+    localStorage.setItem(COMPANY_KEY, companyId);
+    const firstBranch = this.branches().find((b) => b.company === companyId);
+    if (firstBranch) {
+      this.selectBranch(firstBranch.id);
+    }
+  }
+
+  selectBranch(branchId: string): void {
+    this.selectedBranchId.set(branchId);
+    localStorage.setItem(BRANCH_KEY, branchId);
+    const branch = this.branches().find((b) => b.id === branchId);
+    if (branch && branch.company !== this.selectedCompanyId()) {
+      this.selectedCompanyId.set(branch.company);
+      localStorage.setItem(COMPANY_KEY, branch.company);
+    }
+  }
+
+  patchBranchProfileLocal(branchId: string, summary: BusinessProfileSummary): void {
+    this.branches.update((list) =>
+      list.map((b) => (b.id === branchId ? { ...b, business_profile: summary } : b))
+    );
+  }
+
+  reset(): void {
+    this.loaded.set(false);
+    this.organizations.set([]);
+    this.companies.set([]);
+    this.branches.set([]);
+    this.memberships.set([]);
+    this.selectedCompanyId.set('');
+    this.selectedBranchId.set('');
+    localStorage.removeItem(COMPANY_KEY);
+    localStorage.removeItem(BRANCH_KEY);
+  }
+}

@@ -1,116 +1,105 @@
 # Mise
 
-Единый кабинет владельца для розницы, общепита и услуг на базе Odoo 19 Community и PostgreSQL 16. Первая итерация поднимает воспроизводимый локальный стенд с тремя режимами POS («Магазин», «Кафе», «Услуги»), учебным каталогом в AZN (языки `ru_RU` и `az_AZ`), идемпотентной загрузкой данных и автопроверками контрольной смены (+48 AZN).
+Самостоятельная универсальная ERP/POS-платформа для розницы, общепита и услуг. Начиная со **Спринта 02**, ядро **Mise Independent Core** развивается независимо на стеке **Django 5.2 LTS + DRF + Angular 22 + PostgreSQL 16** (модульный монолит без зависимости от Odoo). Стенд **Odoo 19 Community (Sprint 01)** полностью сохранён как эталонное демо и источник проверенных сценариев.
 
-> **Статус проекта:** завершён [Спринт 01](docs/SPRINT_01.md) (проверка основы Community). Подробные результаты, найденные пробелы прав доступа и оценка следующей итерации — в [docs/BASELINE_RESULTS.md](docs/BASELINE_RESULTS.md). **Стенд предназначен только для локальной демонстрации и не готов к реальным продажам.**
+> **Статус:** завершены [Спринт 01 (Odoo Baseline)](docs/BASELINE_RESULTS.md) и [Спринт 02 (Mise Independent Core)](docs/SPRINT_02_RESULTS.md). **Стенды предназначены для локальной разработки и демонстрации — не для реальных продаж.**
 
 ## Требования
 
-- Docker Desktop (или Docker Engine) с Docker Compose v2+ (проверено на Docker `29.3.1`, Compose `v5.1.1`, Linux-контейнеры `x86_64`).
-- Python 3.10+ (проверено на Python `3.12.7`, только стандартная библиотека).
-- Свободный локальный порт `127.0.0.1:8069` (для `--full-disposable` дополнительно `127.0.0.1:18069`).
-- Проверенные образы:
-  - `odoo:19.0` (`Odoo Server 19.0-20261215`, digest `sha256:0b0bac1f55c6d36fbad228601eba490ba7ac819d8e08eb8c25221675ebc10de7`)
-  - `postgres:16` (`PostgreSQL 16.16`, digest `sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea`)
+- Docker Desktop / Docker Engine с Compose v2+ (проверено на `29.3.1` / `v5.1.1`).
+- Python 3.10+ (для скриптов проверок; проверено на `3.12.7`).
+- Свободные локальные порты: `127.0.0.1:4200` (Mise UI), `127.0.0.1:8000` (Mise API), и опционально `127.0.0.1:8069` (Sprint 01 Odoo Baseline).
 
-## Быстрый старт с чистого клона
+## Запуск Mise Independent Core (основная платформа, без Odoo)
 
-1. Скопируйте шаблон переменных окружения и задайте локальные пароли (файл `.env` исключён из Git):
+1. Скопируйте шаблон окружения и заполните пароли (файл `.env` исключён из Git):
 
-   **PowerShell (Windows):**
    ```powershell
-   Copy-Item .env.example .env
+   Copy-Item .env.example .env   # PowerShell (Windows)
+   # cp .env.example .env        # Bash (Linux/macOS)
    ```
 
-   **Bash (Linux/macOS):**
-   ```bash
-   cp .env.example .env
-   ```
+   Обязательные переменные в `.env` для `mise-core`:
+   - `MISE_SECRET_KEY`, `MISE_DB_PASSWORD`
+   - `MISE_DEMO_OWNER_PASSWORD`, `MISE_DEMO_MANAGER_PASSWORD`, `MISE_DEMO_CASHIER_PASSWORD`, `MISE_DEMO_ACCOUNTANT_PASSWORD`, `MISE_DEMO_OTHER_ORG_PASSWORD`
 
-   Заполните в `.env` обязательные поля:
-   - `POSTGRES_PASSWORD`
-   - `ODOO_ADMIN_PASSWORD`
-   - `MISE_MANAGER_PASSWORD`
-   - `MISE_CASHIER_PASSWORD`
-
-2. Запустите Docker Desktop (или службу Docker), затем выполните инициализацию:
+2. Соберите и запустите стек (используйте `-p mise-core`, чтобы не пересекаться со стендом Odoo):
 
    ```bash
-   python scripts/bootstrap.py
+   docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env up -d --build
    ```
 
-   Скрипт дождётся готовности PostgreSQL (`healthy`), создаст базу `mise_demo` (если её ещё нет — существующую базу скрипт **не перезаписывает**), установит `stock`, `point_of_sale`, `pos_restaurant` с русским языком, запустит Odoo только на `127.0.0.1:8069`, активирует `az_AZ` и валюту `AZN` (`₼`), а затем идемпотентно загрузит каталог, три кассы и двух учебных пользователей.
+   Backend автоматически применяет миграции Django и идемпотентно запускает `seed_mise_demo` (если `MISE_AUTO_SEED=true`).
 
-3. Откройте в браузере проверенный адрес входа:
+3. Откройте в браузере:
+   - **Веб-интерфейс Mise (Angular 22):** `http://127.0.0.1:4200`
+   - **Интерактивная документация API (Swagger / OpenAPI):** `http://127.0.0.1:8000/api/docs/`
+   - **ReDoc / OpenAPI JSON:** `http://127.0.0.1:8000/api/redoc/`, `http://127.0.0.1:8000/api/schema/`
+   - **Healthcheck API:** `http://127.0.0.1:8000/api/v1/health/`
 
-   `http://127.0.0.1:8069/web/login`
+   PostgreSQL (`mise_core`) остаётся строго внутри сети Docker Compose и не публикуется наружу.
 
-   PostgreSQL (`5432`) остаётся строго внутри сети Docker Compose и не публикуется наружу.
+   Демо-пользователи (пароли берутся из вашего локального `.env`):
+   - `owner@mise.az` — **Владелец** (`Mise Holding`: 3 компании, 4 филиала, финансы, админ-настройки)
+   - `manager@mise.az` — **Управляющий** (только филиалы `Mise Retail Group`, без админ-настроек)
+   - `cashier@mise.az` — **Кассир** (только «Флагманский магазин», **без** себестоимости/маржи/прибыли/админ-настроек)
+   - `accountant@mise.az` — **Бухгалтер** (`Mise Holding`, финансы и аудит)
+   - `other@caspian.az` — **Владелец** отдельной организации `Caspian Motors` (проверка мультитенантной изоляции)
 
-   Учебные логины (пароли берутся из вашего локального `.env`):
-   - `manager@mise.local` — `Управляющий Mise` (пароль `MISE_MANAGER_PASSWORD`)
-   - `cashier@mise.local` — `Кассир Магазина` (пароль `MISE_CASHIER_PASSWORD`)
-   - `admin` — системный администратор Odoo (пароль `ODOO_ADMIN_PASSWORD`)
-
-## Остановка, перезапуск и полный сброс
-
-### Обычная остановка и перезапуск (база и filestore сохраняются)
+### Остановка, перезапуск и полный сброс `mise-core`
 
 ```bash
-# Быстрый перезапуск контейнеров
-docker compose restart
+# Обычный перезапуск (сохраняет PostgreSQL том mise_core_pgdata)
+docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env down
+docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env up -d
 
-# Или остановка и повторный запуск с сохранением томов pgdata и odoo_filestore
-docker compose down
-docker compose up -d
+# Полный сброс тестовой БД (УДАЛЯЕТ том mise_core_pgdata!)
+docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env down -v
 ```
 
-### Полное удаление тестовой среды (уничтожает данные!)
-
-> **Внимание:** флаг `-v` удаляет тома `pgdata` (база PostgreSQL) и `odoo_filestore` (вложения и файлы Odoo). Используйте только когда нужно полностью пересоздать тестовый стенд с нуля.
+### Автопроверки Mise Independent Core
 
 ```bash
-docker compose down -v --remove-orphans
+# Unit / integration / isolation / RBAC / zero-Odoo-import тесты на PostgreSQL 16
+docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env exec -T mise-backend pytest -v
+
+# Повторный запуск seed (идемпотентность)
+docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env exec -T mise-backend python manage.py seed_mise_demo
+
+# Реальный браузерный E2E-тест (Playwright + headless Chrome)
+python scripts/test_browser_e2e.py --base-url http://127.0.0.1:4200
+```
+
+## Сохранённый стенд Sprint 01 — Odoo 19 Baseline (опционально)
+
+Исходный стенд Odoo 19 Community сохранён без изменений и может запускаться параллельно с `mise-core` (`127.0.0.1:8069`):
+
+```bash
+# Запуск и инициализация (использует переменные ODOO_* / POSTGRES_* из .env)
 python scripts/bootstrap.py
-```
 
-## Автоматическая проверка
-
-```bash
-# Безопасная проверка основного стенда mise-baseline (не меняет заказы и остатки):
-# контейнеры/порты, /web/health, /web/login, вход двух ролей, аудит прав и идемпотентность seed
+# Автопроверка основного стенда (без изменения заказов)
 python scripts/verify_baseline.py
 
-# Полный одноразовый прогон на изолированном проекте mise-baseline-e2e (порт 18069, БД mise_demo_e2e):
-# bootstrap -> контрольная смена +48 AZN (10 -> 9 -> 10) -> повторный seed -> аудит прав ->
-# перезапуск down/up с проверкой БД и filestore -> автоматическая очистка (down -v)
+# Одноразовый прогон контрольной смены +48 AZN и перезапуска
 python scripts/verify_baseline.py --full-disposable
 ```
 
-## Как повторить демонстрацию вручную (UI)
+## Структура проекта
 
-Используйте способ оплаты **«Учебная оплата (тест)»** (без связи с банком). Налоги на тестовых товарах сняты, чтобы итоговые цены совпадали с [контрольной сменой](docs/SPRINT_01.md).
-
-1. Войдите под `manager@mise.local` на `http://127.0.0.1:8069/web/login` и откройте приложение **«Точка продаж»**. Запомните исходные продажи (на чистом стенде `0,00 ₼`) и остаток товара `[MISE-TSHIRT-M] Футболка базовая (M)` (`10`), `[MISE-TSHIRT-L] Футболка базовая (L)` (`8`) в приложении **«Склад»**.
-2. **Магазин (+25 AZN):** откройте кассу **«Mise — Магазин»** -> выберите **«Футболка базовая»**, размер **M** (`25,00 ₼`) -> оплатите через **«Учебная оплата (тест)»**. Проверьте, что в **«Категориях»** доступны «Одежда», «Электроника» и «Автотовары». Через строку поиска найдите `наушник` (`Наушники беспроводные Mise Air`, `85,00 ₼`) и `205/55 R16` (`Шина летняя`, `150,00 ₼`).
-3. **Кафе (+8 AZN, итого +33 AZN):** вернитесь в панель точек продаж, откройте **«Mise — Кафе»** -> выберите **Стол 1** в «Основном зале» -> добавьте **2 × Кофе Американо** по `4,00 ₼` -> оплатите через **«Учебная оплата (тест)»**.
-4. **Услуги (+40 AZN, итого +73 AZN):** откройте **«Mise — Услуги»** -> добавьте **«Монтаж шин»** (`40,00 ₼`) -> оплатите через **«Учебная оплата (тест)»**. Убедитесь, что складских перемещений для услуги не создано.
-5. **Возврат (-25 AZN, итого +48 AZN):** в кассе **«Mise — Магазин»** откройте **«Заказы»** -> найдите чек с футболкой **M** -> нажмите **«Возврат»**, выберите `1` шт., оплатите возврат (`-25,00 ₼`) через **«Учебная оплата (тест)»**.
-6. Закройте открытые смены всех трёх касс. Сверьте в **«Точка продаж → Отчётность → Заказы»**, что итоговая сумма равна **+48,00 ₼**, а в **«Склад»** остаток футболки **M** снова `10` и **L** остаётся `8`.
-
-## Документация и этапы
-
-| Этап | Результат |
+| Путь | Назначение |
 | --- | --- |
-| 01 · Проверка основы | Завершён: локальная Odoo 19 Community, три кассы, контрольная смена +48 AZN, аудит прав и [BASELINE_RESULTS.md](docs/BASELINE_RESULTS.md). |
-| 02 · Режимы (`mise_business_profiles`) | Выбор рабочего места, шаблоны категорий, ограничение видимости/записи `pos.config` и независимые корзины. |
-| 03 · Кабинет (`mise_owner_overview`) | Сводка владельца по точкам с переходом к заказу и серверным ограничением себестоимости/отчётов для продавцов. |
-| 04 · Демо | Отдельный тестовый стенд Google Cloud после согласования проекта и бюджета. |
-| 05 · Пилот | Проверка банка, e-kassa, восстановления и десяти контрольных смен. |
+| `backend/` | Django 5.2 LTS + DRF модульный монолит (`common`, `accounts`, `tenancy`, `rbac`, `profiles`, `audit`) и pytest-набор. |
+| `frontend/` | Собственный SPA-клиент на Angular 22 + TypeScript 6.0 с локализацией `AZ / RU / EN`. |
+| `infra/compose.mise.yaml` | Независимый Docker Compose стек (`mise-db`, `mise-backend`, `mise-frontend`). |
+| `integrations/odoo_adapter/` | Опциональный, выключенный по умолчанию read-only адаптер к Odoo (без двойной записи). |
+| `compose.yaml`, `config/`, `addons/`, `scripts/` | Сохранённый стенд Sprint 01 (Odoo 19 Baseline) и скрипты проверок. |
 
-- Постановка первой задачи: [docs/SPRINT_01.md](docs/SPRINT_01.md)
-- Отчёт и ограничения: [docs/BASELINE_RESULTS.md](docs/BASELINE_RESULTS.md)
-- Дорожная карта: [docs/PLAN_RU.md](docs/PLAN_RU.md) ([PDF](docs/ERP_Master_Plan_RU.pdf))
-- Исходное задание: [START_HERE.md](START_HERE.md)
+## Документация
 
-Для разработки используются небольшие ветки и отдельные pull request; текущий спринт выполнен в ветке `feat/odoo-baseline`.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — архитектура модульного монолита, RBAC, мультитенантность, библиотеки и лицензии.
+- [docs/ODOO_EXIT_STRATEGY.md](docs/ODOO_EXIT_STRATEGY.md) — стратегия независимости от Odoo и правила границ.
+- [docs/SPRINT_02_RESULTS.md](docs/SPRINT_02_RESULTS.md) — отчёт о приёмке, тестах, браузерном E2E и ограничениях Спринта 02.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — актуальная дорожная карта после смены стратегии.
+- [docs/BASELINE_RESULTS.md](docs/BASELINE_RESULTS.md) — результаты проверки Odoo 19 Community (Спринт 01).
+- [docs/PLAN_RU.md](docs/PLAN_RU.md) ([PDF](docs/ERP_Master_Plan_RU.pdf)) — исходный продуктовый план.

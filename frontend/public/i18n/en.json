@@ -1,0 +1,153 @@
+{
+  "BRAND": {
+    "NAME": "Mise",
+    "TAGLINE": "Unified ERP/POS Platform",
+    "INDEPENDENT_BADGE": "Independent Core · No Odoo"
+  },
+  "LANG": {
+    "RU": "RU",
+    "AZ": "AZ",
+    "EN": "EN",
+    "LABEL": "Interface language"
+  },
+  "LOGIN": {
+    "TITLE": "Sign in to Mise",
+    "SUBTITLE": "Run retail, hospitality, and service branches from one independent operational workspace.",
+    "EMAIL": "Work email",
+    "EMAIL_PLACEHOLDER": "owner@mise.az",
+    "PASSWORD": "Password",
+    "PASSWORD_PLACEHOLDER": "Enter your password",
+    "SUBMIT": "Sign in",
+    "LOADING": "Signing in...",
+    "ERROR": "Invalid email or password. Please verify your credentials.",
+    "PITCH_TITLE": "One platform, three operating modes",
+    "PITCH_DESC": "Server-enforced multi-tenant isolation, granular RBAC, and extensible industry templates with zero vendor ERP lock-in.",
+    "DEMO_HINT_TITLE": "Demo roles",
+    "DEMO_HINT_OWNER": "Owner — all companies, branches, profiles & financials",
+    "DEMO_HINT_MANAGER": "Manager — retail branches & financials",
+    "DEMO_HINT_CASHIER": "Cashier — assigned branch only, no cost/margin",
+    "DEMO_HINT_OTHER": "Separate tenant — cross-org isolation test",
+    "DEMO_HINT_PW": "Local passwords are stored in .env"
+  },
+  "NAV": {
+    "DASHBOARD": "Overview",
+    "PROFILE": "Business Profile",
+    "ORGANIZATION": "Organization",
+    "SETTINGS": "Settings",
+    "LOGOUT": "Sign out"
+  },
+  "SCOPE": {
+    "COMPANY": "Company",
+    "BRANCH": "Branch",
+    "PROFILE_MODE": "Mode",
+    "ACTIVE_ORG": "Organization"
+  },
+  "MODES": {
+    "retail": "Retail",
+    "restaurant": "Restaurant",
+    "services": "Services",
+    "hybrid": "Hybrid"
+  },
+  "ROLES": {
+    "owner": "Owner",
+    "administrator": "Administrator",
+    "manager": "Manager",
+    "cashier": "Cashier",
+    "accountant": "Accountant",
+    "warehouse_manager": "Warehouse Manager",
+    "waiter": "Waiter",
+    "kitchen_staff": "Kitchen Staff"
+  },
+  "DASHBOARD": {
+    "TITLE": "Operational Overview",
+    "SUBTITLE": "Active branch configuration, effective role permissions, and audit trail.",
+    "KPI_MODE": "Operating Mode",
+    "KPI_TEMPLATE": "Industry Template",
+    "KPI_WAREHOUSES": "Warehouses",
+    "KPI_CATEGORIES": "Categories",
+    "KPI_ROLES": "Your Roles",
+    "FINANCE_TITLE": "Branch Financial Indicators",
+    "FINANCE_SYNTHETIC": "Synthetic demo metrics · AZN",
+    "NET_SALES": "Net Sales",
+    "COST_BASIS": "Cost Basis",
+    "GROSS_PROFIT": "Gross Profit",
+    "GROSS_MARGIN": "Gross Margin",
+    "FINANCE_RESTRICTED_TITLE": "Financial metrics hidden by server",
+    "FINANCE_RESTRICTED_DESC": "Your role lacks finance.view_cost / finance.view_margin / finance.view_profit. Cost, margin, and profit fields are omitted from the API response.",
+    "CATEGORIES_TITLE": "Configured Categories",
+    "CATEGORIES_EMPTY": "No categories configured yet.",
+    "AUDIT_TITLE": "Audit Log",
+    "AUDIT_ACTION": "Action",
+    "AUDIT_ACTOR": "Actor",
+    "AUDIT_RESOURCE": "Resource",
+    "AUDIT_TIME": "Time",
+    "CONFIGURE_PROFILE": "Configure profile"
+  },
+  "PROFILE": {
+    "TITLE": "Business Profile & Catalog",
+    "SUBTITLE": "Configure operating mode and industry template per branch. New categories are added without modifying sales core code.",
+    "READ_ONLY_NOTICE": "Read-only mode: your role lacks profile.manage / category.manage permissions.",
+    "MODE_SECTION": "Branch Operating Mode",
+    "HYBRID_MODES": "Active sub-modes (hybrid)",
+    "TEMPLATE_SECTION": "Industry Template (11 templates)",
+    "FLAGS_SECTION": "Feature Flags",
+    "APPLY_DEFAULTS": "Apply recommended template flags and attributes",
+    "SAVE_BTN": "Save profile",
+    "SAVING": "Saving...",
+    "SAVED_MSG": "Branch profile saved to PostgreSQL.",
+    "ERROR_MSG": "Could not save profile. Check permissions.",
+    "CATEGORIES_SECTION": "Dynamic Product & Service Categories",
+    "CATEGORIES_HINT": "Add new categories (e.g. Home Goods) purely through configuration.",
+    "CAT_CODE": "Code (slug)",
+    "CAT_NAME_RU": "Name (RU)",
+    "CAT_NAME_AZ": "Name (AZ)",
+    "CAT_NAME_EN": "Name (EN)",
+    "CAT_MODE": "Mode",
+    "CAT_ADD_BTN": "Add category",
+    "CAT_ADDED_MSG": "Category added and persisted.",
+    "CAT_DELETE": "Delete",
+    "FLAGS": {
+      "barcodes": "Barcodes",
+      "variants": "Variants (size/color)",
+      "tables": "Tables & Floor Plan",
+      "appointments": "Appointments & Calendar",
+      "serial_numbers": "Serial Numbers",
+      "expiry_dates": "Batches & Expiry Dates"
+    }
+  },
+  "ORG": {
+    "TITLE": "Organization & Structure",
+    "SUBTITLE": "Accessible companies, branches, warehouses, and role assignments under server-enforced tenant isolation.",
+    "COMPANIES": "Companies",
+    "BRANCHES": "Branches & Warehouses",
+    "MEMBERSHIPS": "Your Memberships",
+    "ALL_COMPANIES": "All companies",
+    "ALL_BRANCHES": "All branches",
+    "SCOPED": "Scoped access",
+    "WAREHOUSES": "Warehouses",
+    "CURRENCY": "Currency",
+    "TIMEZONE": "Timezone"
+  },
+  "SETTINGS": {
+    "TITLE": "User Settings",
+    "SUBTITLE": "Update your profile name, default language, and password.",
+    "PROFILE_SECTION": "Profile Details",
+    "FULL_NAME": "Full Name",
+    "EMAIL": "Email",
+    "PREFERRED_LANG": "Preferred Language",
+    "SAVE_BTN": "Save settings",
+    "SAVED_MSG": "User settings saved.",
+    "PASSWORD_SECTION": "Change Password",
+    "CURRENT_PW": "Current Password",
+    "NEW_PW": "New Password",
+    "CHANGE_PW_BTN": "Update password",
+    "PW_SAVED_MSG": "Password updated successfully.",
+    "PW_ERROR_MSG": "Could not update password. Check current password and length (min 8 chars).",
+    "PERMISSIONS_SECTION": "Effective Permissions for Active Branch"
+  },
+  "COMMON": {
+    "LOADING": "Loading...",
+    "ERROR_GENERIC": "API request failed.",
+    "NO_ACCESS": "Access denied by server (403)."
+  }
+}
