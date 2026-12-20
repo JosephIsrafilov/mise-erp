@@ -1,5 +1,7 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
+from django.db.models import DecimalField, F, Q, Sum, Value
+from django.db.models.functions import Coalesce
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
@@ -7,8 +9,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.audit.services import record_audit_event
+from apps.catalog.models import Product
+from apps.inventory.models import LocationType, StockBalance, StockMovement
 from apps.profiles.models import CategoryConfig
 from apps.profiles.serializers import BusinessProfileSerializer
+from apps.purchasing.models import GoodsReceipt, GoodsReceiptStatus
 from apps.tenancy.access import (
     assert_branch_access,
     assert_org_access,
@@ -22,28 +27,30 @@ from .models import Membership, Role
 from .serializers import AdminSettingsUpdateSerializer, MembershipSerializer, RoleSerializer
 from .services import get_user_permissions, get_user_role_codes, user_has_permission
 
-# Deterministic synthetic demo financial indicators (baseline control shift reference).
-DEMO_BRANCH_FINANCIALS = {
-    "RET-MAIN": {"net_sales_azn": "1240.00", "cost_basis_azn": "710.00", "gross_profit_azn": "530.00", "gross_margin_percent": "42.7"},
-    "RET-TIRE": {"net_sales_azn": "3600.00", "cost_basis_azn": "2700.00", "gross_profit_azn": "900.00", "gross_margin_percent": "25.0"},
-    "HOSP-CAFE": {"net_sales_azn": "2400.00", "cost_basis_azn": "960.00", "gross_profit_azn": "1440.00", "gross_margin_percent": "60.0"},
-    "SRV-MAIN": {"net_sales_azn": "500.00", "cost_basis_azn": "150.00", "gross_profit_azn": "350.00", "gross_margin_percent": "70.0"},
-    "CASP-01": {"net_sales_azn": "1850.00", "cost_basis_azn": "1320.00", "gross_profit_azn": "530.00", "gross_margin_percent": "28.6"},
-}
+
+def _real_branch_inventory_value(branch) -> Decimal:
+    total = StockBalance.objects.filter(branch=branch).aggregate(
+        val=Coalesce(
+            Sum("total_value"),
+            Value(Decimal("0.0000")),
+            output_field=DecimalField(max_digits=18, decimal_places=4),
+        )
+    )["val"]
+    return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _demo_financials_for_branch(branch_code: str, currency: str) -> dict:
-    base = DEMO_BRANCH_FINANCIALS.get(
-        branch_code,
-        {"net_sales_azn": "0.00", "cost_basis_azn": "0.00", "gross_profit_azn": "0.00", "gross_margin_percent": "0.0"},
-    )
+def _real_financial_metrics_for_branch(branch) -> dict:
+    """Real PostgreSQL inventory valuation; unavailable sales metrics explicitly null (no fabricated values)."""
+    inv_value = _real_branch_inventory_value(branch)
     return {
-        "currency": currency,
-        "is_synthetic_demo_data": True,
-        "net_sales": str(Decimal(base["net_sales_azn"])),
-        "cost_basis": str(Decimal(base["cost_basis_azn"])),
-        "gross_profit": str(Decimal(base["gross_profit_azn"])),
-        "gross_margin_percent": str(Decimal(base["gross_margin_percent"])),
+        "currency": branch.company.currency,
+        "is_synthetic_demo_data": False,
+        "sales_data_available": False,
+        "inventory_value": str(inv_value),
+        "net_sales": None,
+        "cost_basis": None,
+        "gross_profit": None,
+        "gross_margin_percent": None,
     }
 
 
@@ -123,6 +130,81 @@ class DashboardSummaryView(APIView):
         ).count()
 
         financial_access = _has_full_finance_access(perms)
+        can_view_cost = "finance.view_cost" in perms
+
+        catalog_products_count = Product.objects.filter(
+            company_id=branch.company_id, is_archived=False, is_active=True
+        ).count()
+
+        low_stock_qs = (
+            StockBalance.objects.filter(
+                branch=branch,
+                location__location_type=LocationType.MAIN,
+            )
+            .filter(
+                Q(variant__min_stock_qty__gt=0, on_hand_qty__lt=F("variant__min_stock_qty"))
+                | Q(
+                    variant__min_stock_qty__isnull=True,
+                    product__min_stock_qty__gt=0,
+                    on_hand_qty__lt=F("product__min_stock_qty"),
+                )
+            )
+            .select_related("product", "variant", "warehouse", "product__base_uom")
+        )
+        low_stock_count = low_stock_qs.count()
+        low_stock_items = [
+            {
+                "variant_id": str(b.variant_id),
+                "product_name": b.product.name,
+                "sku": b.variant.sku,
+                "warehouse_name": b.warehouse.name,
+                "on_hand_qty": str(b.on_hand_qty),
+                "min_stock_qty": str(b.variant.effective_min_stock_qty),
+                "uom_symbol": b.product.base_uom.symbol,
+            }
+            for b in low_stock_qs[:8]
+        ]
+
+        recent_receipts = []
+        if "purchasing.view" in perms:
+            for r in (
+                GoodsReceipt.objects.filter(branch=branch, status=GoodsReceiptStatus.POSTED)
+                .select_related("supplier", "warehouse")
+                .order_by("-posted_at", "-received_at")[:6]
+            ):
+                row = {
+                    "id": str(r.id),
+                    "number": r.number,
+                    "supplier_name": r.supplier.name,
+                    "warehouse_name": r.warehouse.name,
+                    "received_at": r.received_at.isoformat(),
+                }
+                if can_view_cost:
+                    row["total_amount"] = str(r.total_amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                recent_receipts.append(row)
+
+        recent_movements = []
+        if "inventory.view" in perms:
+            for m in (
+                StockMovement.objects.filter(branch=branch)
+                .select_related("product", "variant", "warehouse")
+                .order_by("-posted_at", "-created_at")[:8]
+            ):
+                row = {
+                    "id": str(m.id),
+                    "movement_type": m.movement_type,
+                    "direction": m.direction,
+                    "product_name": m.product.name,
+                    "sku": m.variant.sku,
+                    "warehouse_name": m.warehouse.name,
+                    "qty": str(m.qty),
+                    "reference_code": m.reference_code,
+                    "posted_at": m.posted_at.isoformat(),
+                }
+                if can_view_cost:
+                    row["total_cost"] = str(m.total_cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                recent_movements.append(row)
+
         payload = {
             "organization": {
                 "id": str(branch.organization_id),
@@ -144,16 +226,21 @@ class DashboardSummaryView(APIView):
             "business_profile": BusinessProfileSerializer(profile).data if profile else None,
             "warehouses_count": branch.warehouses.filter(is_active=True).count(),
             "categories_count": categories_count,
+            "catalog_products_count": catalog_products_count,
+            "low_stock_count": low_stock_count,
+            "low_stock_items": low_stock_items,
+            "recent_receipts": recent_receipts,
+            "recent_movements": recent_movements,
             "active_roles": role_codes,
             "permissions": sorted(perms),
             "financial_access_granted": financial_access,
             "odoo_dependency": False,
         }
+        if can_view_cost:
+            payload["inventory_value"] = str(_real_branch_inventory_value(branch))
         # Server-side omission: restricted roles never receive cost/margin/profit keys at all.
         if financial_access:
-            payload["financial_metrics"] = _demo_financials_for_branch(
-                branch.code, branch.company.currency
-            )
+            payload["financial_metrics"] = _real_financial_metrics_for_branch(branch)
         return Response(payload)
 
 
@@ -194,7 +281,7 @@ class FinanceMetricsView(APIView):
             {
                 "branch_id": str(branch.id),
                 "branch_name": branch.name,
-                **_demo_financials_for_branch(branch.code, branch.company.currency),
+                **_real_financial_metrics_for_branch(branch),
             }
         )
 

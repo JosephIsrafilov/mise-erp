@@ -61,6 +61,9 @@ INSTALLED_APPS = [
     "apps.rbac",
     "apps.profiles",
     "apps.audit",
+    "apps.catalog",
+    "apps.inventory",
+    "apps.purchasing",
 ]
 
 MIDDLEWARE = [
@@ -173,7 +176,7 @@ SPECTACULAR_SETTINGS = {
         "Independent modular monolith API for Mise multi-tenant ERP/POS platform. "
         "Zero runtime dependency on Odoo."
     ),
-    "VERSION": "0.2.0",
+    "VERSION": "0.3.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
 }

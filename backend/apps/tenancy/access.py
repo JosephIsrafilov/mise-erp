@@ -182,3 +182,19 @@ def assert_branch_access(user, branch_id, *, request=None) -> Branch:
         )
         raise PermissionDenied("You do not have access to this branch.")
     return branch
+
+
+def assert_warehouse_access(user, warehouse_id, *, request=None) -> Warehouse:
+    wh_uuid = _parse_uuid(warehouse_id, "warehouse_id")
+    warehouse = get_accessible_warehouses(user).filter(id=wh_uuid).first()
+    if warehouse is None:
+        record_audit_event(
+            action="access.denied",
+            actor=user,
+            resource_type="warehouse",
+            resource_id=str(wh_uuid),
+            metadata={"reason": "warehouse_out_of_scope"},
+            request=request,
+        )
+        raise PermissionDenied("You do not have access to this warehouse.")
+    return warehouse

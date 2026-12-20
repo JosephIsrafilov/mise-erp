@@ -40,7 +40,7 @@ class HealthCheckView(APIView):
                 "service": "mise-backend",
                 "database": db_status,
                 "odoo_dependency": False,
-                "version": "0.2.0",
+                "version": "0.3.0",
             },
             status=http_status,
         )

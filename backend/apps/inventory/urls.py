@@ -1,0 +1,41 @@
+from django.urls import path
+
+from .views import (
+    DirectIssueView,
+    DirectReceiveView,
+    InventoryCountListCreateView,
+    InventoryCountPostView,
+    RebuildBalancesView,
+    StockAdjustmentListCreateView,
+    StockAdjustmentPostView,
+    StockBalanceListView,
+    StockBatchListView,
+    StockLocationListView,
+    StockMovementDetailView,
+    StockMovementListView,
+    StockReservationListCreateView,
+    StockReservationReleaseView,
+    StockTransferListCreateView,
+    StockTransferPostView,
+    StockTransferReceiveView,
+)
+
+urlpatterns = [
+    path("locations/", StockLocationListView.as_view(), name="inv-locations"),
+    path("balances/", StockBalanceListView.as_view(), name="inv-balances"),
+    path("batches/", StockBatchListView.as_view(), name="inv-batches"),
+    path("movements/", StockMovementListView.as_view(), name="inv-movements"),
+    path("movements/<uuid:pk>/", StockMovementDetailView.as_view(), name="inv-movement-detail"),
+    path("receive/", DirectReceiveView.as_view(), name="inv-receive"),
+    path("issue/", DirectIssueView.as_view(), name="inv-issue"),
+    path("reservations/", StockReservationListCreateView.as_view(), name="inv-reservations"),
+    path("reservations/<uuid:pk>/release/", StockReservationReleaseView.as_view(), name="inv-reservation-release"),
+    path("transfers/", StockTransferListCreateView.as_view(), name="inv-transfers"),
+    path("transfers/<uuid:pk>/post/", StockTransferPostView.as_view(), name="inv-transfer-post"),
+    path("transfers/<uuid:pk>/receive/", StockTransferReceiveView.as_view(), name="inv-transfer-receive"),
+    path("adjustments/", StockAdjustmentListCreateView.as_view(), name="inv-adjustments"),
+    path("adjustments/<uuid:pk>/post/", StockAdjustmentPostView.as_view(), name="inv-adjustment-post"),
+    path("counts/", InventoryCountListCreateView.as_view(), name="inv-counts"),
+    path("counts/<uuid:pk>/post/", InventoryCountPostView.as_view(), name="inv-count-post"),
+    path("rebuild-balances/", RebuildBalancesView.as_view(), name="inv-rebuild-balances"),
+]
