@@ -2,7 +2,7 @@
 
 Самостоятельная универсальная ERP/POS-платформа для розницы, общепита и услуг. Начиная со **Спринта 02**, ядро **Mise Independent Core** развивается независимо на стеке **Django 5.2 LTS + DRF + Angular 22 + PostgreSQL 16** (модульный монолит без зависимости от Odoo). Стенд **Odoo 19 Community (Sprint 01)** полностью сохранён как эталонное демо и источник проверенных сценариев.
 
-> **Статус:** завершены [Спринт 01 (Odoo Baseline)](docs/BASELINE_RESULTS.md) и [Спринт 02 (Mise Independent Core)](docs/SPRINT_02_RESULTS.md). **Стенды предназначены для локальной разработки и демонстрации — не для реальных продаж.**
+> **Статус:** завершены [Спринт 01 (Odoo Baseline)](docs/BASELINE_RESULTS.md), [Спринт 02 (Mise Independent Core)](docs/SPRINT_02_RESULTS.md) и [Спринт 03 (Product Catalog & Inventory Core)](docs/SPRINT_03_RESULTS.md). **Стенды предназначены для локальной разработки и демонстрации — не для реальных продаж.**
 
 ## Требования
 
@@ -29,7 +29,7 @@
    docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env up -d --build
    ```
 
-   Backend автоматически применяет миграции Django и идемпотентно запускает `seed_mise_demo` (если `MISE_AUTO_SEED=true`).
+   Backend автоматически применяет миграции Django и идемпотентно запускает `seed_mise_demo` и `seed_mise_catalog` (57 тестовых товаров, 8 поставщиков, несколько складов, FIFO-партии и позиции с низким остатком), если `MISE_AUTO_SEED=true`.
 
 3. Откройте в браузере:
    - **Веб-интерфейс Mise (Angular 22):** `http://127.0.0.1:4200`
@@ -65,9 +65,11 @@ docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env exec -T m
 
 # Повторный запуск seed (идемпотентность)
 docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env exec -T mise-backend python manage.py seed_mise_demo
+docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env exec -T mise-backend python manage.py seed_mise_catalog
 
-# Реальный браузерный E2E-тест (Playwright + headless Chrome)
+# Реальные браузерные E2E-тесты (Playwright + headless Chrome)
 python scripts/test_browser_e2e.py --base-url http://127.0.0.1:4200
+python scripts/test_sprint03_e2e.py --base-url http://127.0.0.1:4200
 ```
 
 ## Сохранённый стенд Sprint 01 — Odoo 19 Baseline (опционально)
@@ -89,7 +91,7 @@ python scripts/verify_baseline.py --full-disposable
 
 | Путь | Назначение |
 | --- | --- |
-| `backend/` | Django 5.2 LTS + DRF модульный монолит (`common`, `accounts`, `tenancy`, `rbac`, `profiles`, `audit`) и pytest-набор. |
+| `backend/` | Django 5.2 LTS + DRF модульный монолит (`common`, `accounts`, `tenancy`, `rbac`, `profiles`, `audit`, `catalog`, `inventory`, `purchasing`) и pytest-набор. |
 | `frontend/` | Собственный SPA-клиент на Angular 22 + TypeScript 6.0 с локализацией `AZ / RU / EN`. |
 | `infra/compose.mise.yaml` | Независимый Docker Compose стек (`mise-db`, `mise-backend`, `mise-frontend`). |
 | `integrations/odoo_adapter/` | Опциональный, выключенный по умолчанию read-only адаптер к Odoo (без двойной записи). |
@@ -97,6 +99,10 @@ python scripts/verify_baseline.py --full-disposable
 
 ## Документация
 
+- [docs/SPRINT_03_RESULTS.md](docs/SPRINT_03_RESULTS.md) — отчёт о приёмке, тестах, конкурентной блокировке, скриншотах и ограничениях Спринта 03.
+- [docs/CATALOG_ARCHITECTURE.md](docs/CATALOG_ARCHITECTURE.md) — архитектура универсального каталога и динамических атрибутов.
+- [docs/INVENTORY_ARCHITECTURE.md](docs/INVENTORY_ARCHITECTURE.md) — неизменяемый журнал движений, блокировки, закупки и изоляция.
+- [docs/FIFO_COSTING.md](docs/FIFO_COSTING.md) — методика FIFO-себестоимости и контрольный пример (`1600 / 600 AZN`).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — архитектура модульного монолита, RBAC, мультитенантность, библиотеки и лицензии.
 - [docs/ODOO_EXIT_STRATEGY.md](docs/ODOO_EXIT_STRATEGY.md) — стратегия независимости от Odoo и правила границ.
 - [docs/SPRINT_02_RESULTS.md](docs/SPRINT_02_RESULTS.md) — отчёт о приёмке, тестах, браузерном E2E и ограничениях Спринта 02.
