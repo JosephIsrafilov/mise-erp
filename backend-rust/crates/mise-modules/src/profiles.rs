@@ -558,22 +558,35 @@ pub struct CategoryQuery {
     pub company_id: Option<String>,
 }
 
-fn map_category_row(
-    r: (
-        Uuid,
-        Uuid,
-        Uuid,
-        Option<Uuid>,
-        String,
-        Value,
-        String,
-        Value,
-        i32,
-        bool,
-        DateTime<Utc>,
-        DateTime<Utc>,
-    ),
-) -> Value {
+type CategoryConfigRow = (
+    Uuid,
+    Uuid,
+    Uuid,
+    Option<Uuid>,
+    String,
+    Value,
+    String,
+    Value,
+    i32,
+    bool,
+    DateTime<Utc>,
+    DateTime<Utc>,
+);
+
+type CategoryConfigShortRow = (
+    Uuid,
+    Uuid,
+    Uuid,
+    Option<Uuid>,
+    String,
+    Value,
+    String,
+    Value,
+    i32,
+    bool,
+);
+
+fn map_category_row(r: CategoryConfigRow) -> Value {
     json!({
         "id": r.0,
         "organization": r.1,
@@ -596,20 +609,7 @@ pub async fn categories_list(
     Query(q): Query<CategoryQuery>,
 ) -> AppResult<Json<Vec<Value>>> {
     let user = state.require_user(&headers).await?;
-    let rows: Vec<(
-        Uuid,
-        Uuid,
-        Uuid,
-        Option<Uuid>,
-        String,
-        Value,
-        String,
-        Value,
-        i32,
-        bool,
-        DateTime<Utc>,
-        DateTime<Utc>,
-    )> = if let Some(ref raw_bid) = q.branch_id {
+    let rows: Vec<CategoryConfigRow> = if let Some(ref raw_bid) = q.branch_id {
         let bid = parse_uuid_param(raw_bid, "branch_id")?;
         let scope = assert_branch_access(&state.pool, &user, bid).await?;
         sqlx::query_as(
@@ -790,19 +790,8 @@ async fn load_manageable_category(
     state: &AppState,
     user: &mise_core::auth::AuthUser,
     category_id: Uuid,
-) -> AppResult<(
-    Uuid,
-    Uuid,
-    Uuid,
-    Option<Uuid>,
-    String,
-    Value,
-    String,
-    Value,
-    i32,
-    bool,
-)> {
-    let row: Option<(Uuid, Uuid, Uuid, Option<Uuid>, String, Value, String, Value, i32, bool)> =
+) -> AppResult<CategoryConfigShortRow> {
+    let row: Option<CategoryConfigShortRow> =
         sqlx::query_as(
             "SELECT id, organization_id, company_id, branch_id, code, name_i18n, applies_to_mode, attribute_definitions, sort_order, is_active
              FROM mise_category_configs WHERE id = $1",

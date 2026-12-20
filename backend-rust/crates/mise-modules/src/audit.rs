@@ -48,7 +48,7 @@ pub async fn logs(
     let user = state.require_user(&headers).await?;
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
 
-    let rows: Vec<(
+    type AuditRow = (
         Uuid,
         Option<Uuid>,
         Option<String>,
@@ -63,7 +63,8 @@ pub async fn logs(
         String,
         Value,
         DateTime<Utc>,
-    )> = if let Some(ref raw_bid) = q.branch_id {
+    );
+    let rows: Vec<AuditRow> = if let Some(ref raw_bid) = q.branch_id {
         let bid = parse_uuid_param(raw_bid, "branch_id")?;
         let scope = assert_branch_access(&state.pool, &user, bid).await?;
         if !user_has_permission(

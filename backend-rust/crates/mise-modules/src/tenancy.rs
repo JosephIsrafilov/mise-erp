@@ -83,7 +83,8 @@ pub async fn fetch_orgs(state: &AppState, org_ids: &[Uuid]) -> AppResult<Vec<Org
     if org_ids.is_empty() {
         return Ok(vec![]);
     }
-    let rows: Vec<(Uuid, String, String, String, String, bool, DateTime<Utc>)> = sqlx::query_as(
+    type OrgRow = (Uuid, String, String, String, String, bool, DateTime<Utc>);
+    let rows: Vec<OrgRow> = sqlx::query_as(
         "SELECT id, name, slug, default_currency, default_language, is_active, created_at
          FROM mise_organizations WHERE id = ANY($1) AND is_active = true ORDER BY name",
     )
@@ -108,7 +109,19 @@ pub async fn fetch_companies(state: &AppState, company_ids: &[Uuid]) -> AppResul
     if company_ids.is_empty() {
         return Ok(vec![]);
     }
-    let rows: Vec<(Uuid, Uuid, String, String, String, String, String, String, String, bool)> = sqlx::query_as(
+    type CompanyRow = (
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+    );
+    let rows: Vec<CompanyRow> = sqlx::query_as(
         "SELECT c.id, c.organization_id, o.name, c.name, c.code, c.legal_name, c.tax_id, c.currency, c.timezone, c.is_active
          FROM mise_companies c
          JOIN mise_organizations o ON o.id = c.organization_id
@@ -142,7 +155,8 @@ pub async fn fetch_warehouses_for_branches(
     if branch_ids.is_empty() {
         return Ok(vec![]);
     }
-    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, String, String, String, bool, bool)> = sqlx::query_as(
+    type WhRow = (Uuid, Uuid, Uuid, Uuid, String, String, String, bool, bool);
+    let rows: Vec<WhRow> = sqlx::query_as(
         "SELECT w.id, w.organization_id, w.company_id, w.branch_id, b.name, w.name, w.code, w.is_default, w.is_active
          FROM mise_warehouses w
          JOIN mise_branches b ON b.id = w.branch_id
@@ -172,7 +186,19 @@ pub async fn fetch_branches(state: &AppState, branch_ids: &[Uuid]) -> AppResult<
     if branch_ids.is_empty() {
         return Ok(vec![]);
     }
-    let rows: Vec<(Uuid, Uuid, String, Uuid, String, String, String, String, String, bool)> = sqlx::query_as(
+    type BranchRow = (
+        Uuid,
+        Uuid,
+        String,
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+    );
+    let rows: Vec<BranchRow> = sqlx::query_as(
         "SELECT b.id, b.organization_id, o.name, b.company_id, c.name, b.name, b.code, b.address, b.phone, b.is_active
          FROM mise_branches b
          JOIN mise_organizations o ON o.id = b.organization_id

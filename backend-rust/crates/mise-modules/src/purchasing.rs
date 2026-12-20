@@ -473,7 +473,7 @@ pub async fn po_list(
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * page_size;
-    let br_ids = if let Some(ref raw_b) = q.branch_id.as_deref().filter(|s| !s.is_empty()) {
+    let br_ids = if let Some(raw_b) = q.branch_id.as_deref().filter(|s| !s.is_empty()) {
         let bid = parse_uuid_param(raw_b, "branch_id")?;
         assert_branch_access(&state.pool, &user, bid).await?;
         vec![bid]
@@ -902,7 +902,7 @@ pub async fn grn_list(
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * page_size;
-    let br_ids = if let Some(ref raw_b) = q.branch_id.as_deref().filter(|s| !s.is_empty()) {
+    let br_ids = if let Some(raw_b) = q.branch_id.as_deref().filter(|s| !s.is_empty()) {
         let bid = parse_uuid_param(raw_b, "branch_id")?;
         assert_branch_access(&state.pool, &user, bid).await?;
         vec![bid]

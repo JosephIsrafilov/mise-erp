@@ -426,7 +426,17 @@ pub async fn issue_stock_fifo_tx(
                     "Idempotency key '{idempotency_key}' was already used for a different issue operation."
                 )));
             }
-            let allocs: Vec<(Uuid, String, Option<NaiveDate>, DateTime<Utc>, Option<Uuid>, Decimal, Decimal, Decimal)> = sqlx::query_as(
+            type AllocRow = (
+                Uuid,
+                String,
+                Option<NaiveDate>,
+                DateTime<Utc>,
+                Option<Uuid>,
+                Decimal,
+                Decimal,
+                Decimal,
+            );
+            let allocs: Vec<AllocRow> = sqlx::query_as(
                 "SELECT a.batch_id, b.batch_number, b.expiry_date, b.received_at, b.supplier_id, a.qty, a.unit_cost, a.total_cost
                  FROM mise_stock_movement_allocations a JOIN mise_stock_batches b ON b.id = a.batch_id
                  WHERE a.movement_id=$1 ORDER BY b.received_at, b.created_at, b.id",
@@ -717,7 +727,7 @@ async fn fetch_movement_dto(
          WHERE m.id = $1",
     ).bind(mov_id).fetch_one(&state.pool).await?;
 
-    let alloc_rows: Vec<(
+    type MovAllocRow = (
         Uuid,
         Uuid,
         String,
@@ -725,7 +735,8 @@ async fn fetch_movement_dto(
         Decimal,
         Decimal,
         Decimal,
-    )> = sqlx::query_as(
+    );
+    let alloc_rows: Vec<MovAllocRow> = sqlx::query_as(
         "SELECT a.id, a.batch_id, b.batch_number, b.expiry_date, a.qty, a.unit_cost, a.total_cost
          FROM mise_stock_movement_allocations a JOIN mise_stock_batches b ON b.id = a.batch_id
          WHERE a.movement_id = $1 ORDER BY b.received_at, b.created_at, b.id",
@@ -1195,7 +1206,7 @@ pub async fn direct_receive(
         "variant",
     )?;
     let qty = parse_decimal_field(body.get("qty").unwrap_or(&json!("0")), "qty")
-        .map_err(|m| AppError::BadRequest(m))?;
+        .map_err(AppError::BadRequest)?;
     let expiry = match body
         .get("expiry_date")
         .and_then(|v| v.as_str())
@@ -1699,7 +1710,18 @@ async fn fetch_transfer_dto(state: &AppState, id: Uuid, include_cost: bool) -> A
          JOIN mise_warehouses dw ON dw.id = t.dest_warehouse_id JOIN mise_stock_locations dl ON dl.id = t.dest_location_id
          WHERE t.id=$1",
     ).bind(id).fetch_one(&state.pool).await?;
-    let line_rows: Vec<(Uuid, Uuid, String, Uuid, String, String, Decimal, Decimal, Decimal)> = sqlx::query_as(
+    type TransferLineRow = (
+        Uuid,
+        Uuid,
+        String,
+        Uuid,
+        String,
+        String,
+        Decimal,
+        Decimal,
+        Decimal,
+    );
+    let line_rows: Vec<TransferLineRow> = sqlx::query_as(
         "SELECT l.id, l.product_id, p.name, l.variant_id, v.sku, v.name, l.qty, l.unit_cost, l.total_cost
          FROM mise_stock_transfer_lines l JOIN mise_products p ON p.id = l.product_id JOIN mise_product_variants v ON v.id = l.variant_id
          WHERE l.transfer_id=$1 ORDER BY l.id",
@@ -2123,7 +2145,19 @@ async fn fetch_adjustment_dto(state: &AppState, id: Uuid, include_cost: bool) ->
             .bind(id)
             .fetch_one(&state.pool)
             .await?;
-    let line_rows: Vec<(Uuid, Uuid, String, Uuid, String, Decimal, Decimal, Decimal, String, Option<NaiveDate>)> = sqlx::query_as(
+    type AdjLineDtoRow = (
+        Uuid,
+        Uuid,
+        String,
+        Uuid,
+        String,
+        Decimal,
+        Decimal,
+        Decimal,
+        String,
+        Option<NaiveDate>,
+    );
+    let line_rows: Vec<AdjLineDtoRow> = sqlx::query_as(
         "SELECT l.id, l.product_id, p.name, l.variant_id, v.sku, l.qty, l.unit_cost, l.total_cost, l.batch_number, l.expiry_date
          FROM mise_stock_adjustment_lines l JOIN mise_products p ON p.id = l.product_id JOIN mise_product_variants v ON v.id = l.variant_id
          WHERE l.adjustment_id=$1 ORDER BY l.id",
@@ -2340,7 +2374,18 @@ pub async fn adjustment_post(
         )));
     }
     let loc = load_location_ctx_tx(&mut tx, loc_id).await?;
-    let lines: Vec<(Uuid, Uuid, Uuid, String, Decimal, Decimal, Decimal, String, Option<NaiveDate>)> = sqlx::query_as(
+    type AdjPostLineRow = (
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        Decimal,
+        Decimal,
+        Decimal,
+        String,
+        Option<NaiveDate>,
+    );
+    let lines: Vec<AdjPostLineRow> = sqlx::query_as(
         "SELECT l.id, l.product_id, l.variant_id, v.sku, l.qty, l.unit_cost, COALESCE(v.purchase_price, p.purchase_price), l.batch_number, l.expiry_date
          FROM mise_stock_adjustment_lines l JOIN mise_product_variants v ON v.id = l.variant_id JOIN mise_products p ON p.id = l.product_id
          WHERE l.adjustment_id=$1 ORDER BY l.id",
@@ -2504,12 +2549,39 @@ pub async fn adjustment_post(
 // ---------- Inventory Counts ----------
 
 async fn fetch_count_dto(state: &AppState, id: Uuid, include_cost: bool) -> AppResult<Value> {
-    let r: (Uuid, Uuid, Uuid, Uuid, String, Uuid, String, String, String, String, Option<DateTime<Utc>>, DateTime<Utc>) = sqlx::query_as(
+    type CountHeaderRow = (
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        Option<DateTime<Utc>>,
+        DateTime<Utc>,
+    );
+    let r: CountHeaderRow = sqlx::query_as(
         "SELECT c.id, c.company_id, c.branch_id, c.warehouse_id, w.name, c.location_id, l.code, c.number, c.status, c.notes, c.posted_at, c.created_at
          FROM mise_inventory_counts c JOIN mise_warehouses w ON w.id = c.warehouse_id JOIN mise_stock_locations l ON l.id = c.location_id
          WHERE c.id=$1",
     ).bind(id).fetch_one(&state.pool).await?;
-    let line_rows: Vec<(Uuid, Uuid, String, Uuid, String, Decimal, Decimal, Decimal, Decimal, Decimal, String)> = sqlx::query_as(
+    type CountLineDtoRow = (
+        Uuid,
+        Uuid,
+        String,
+        Uuid,
+        String,
+        Decimal,
+        Decimal,
+        Decimal,
+        Decimal,
+        Decimal,
+        String,
+    );
+    let line_rows: Vec<CountLineDtoRow> = sqlx::query_as(
         "SELECT l.id, l.product_id, p.name, l.variant_id, v.sku, l.system_qty, l.counted_qty, l.variance_qty, l.unit_cost, l.total_cost_impact, l.notes
          FROM mise_inventory_count_lines l JOIN mise_products p ON p.id = l.product_id JOIN mise_product_variants v ON v.id = l.variant_id
          WHERE l.inventory_count_id=$1 ORDER BY l.id",
@@ -2702,7 +2774,8 @@ pub async fn count_post(
         )));
     }
     let loc = load_location_ctx_tx(&mut tx, loc_id).await?;
-    let lines: Vec<(Uuid, Uuid, Uuid, String, Decimal, Decimal, Decimal, String)> = sqlx::query_as(
+    type CountPostLineRow = (Uuid, Uuid, Uuid, String, Decimal, Decimal, Decimal, String);
+    let lines: Vec<CountPostLineRow> = sqlx::query_as(
         "SELECT l.id, l.product_id, l.variant_id, v.sku, l.counted_qty, l.unit_cost, COALESCE(v.purchase_price, p.purchase_price), l.notes
          FROM mise_inventory_count_lines l JOIN mise_product_variants v ON v.id = l.variant_id JOIN mise_products p ON p.id = l.product_id
          WHERE l.inventory_count_id=$1 ORDER BY l.id",

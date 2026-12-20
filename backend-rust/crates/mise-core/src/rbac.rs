@@ -185,12 +185,24 @@ pub fn has_full_finance_access(perms: &BTreeSet<String>) -> bool {
     FINANCE_SENSITIVE_PERMS.iter().all(|c| perms.contains(*c))
 }
 
+#[derive(sqlx::FromRow)]
+struct MembershipRow {
+    id: Uuid,
+    organization_id: Uuid,
+    org_name: String,
+    role_code: String,
+    role_name: String,
+    all_companies: bool,
+    all_branches: bool,
+    role_id: Uuid,
+}
+
 pub async fn serialize_user_memberships(
     pool: &PgPool,
     user_id: Uuid,
 ) -> AppResult<Vec<MembershipSummary>> {
-    let rows: Vec<(Uuid, Uuid, String, String, String, bool, bool, Uuid)> = sqlx::query_as(
-        "SELECT m.id, m.organization_id, o.name, r.code, r.name, m.all_companies, m.all_branches, m.role_id
+    let rows: Vec<MembershipRow> = sqlx::query_as(
+        "SELECT m.id, m.organization_id, o.name AS org_name, r.code AS role_code, r.name AS role_name, m.all_companies, m.all_branches, m.role_id
          FROM mise_memberships m
          JOIN mise_organizations o ON o.id = m.organization_id AND o.is_active = true
          JOIN mise_roles r ON r.id = m.role_id
@@ -202,17 +214,17 @@ pub async fn serialize_user_memberships(
     .await?;
 
     let mut items = Vec::with_capacity(rows.len());
-    for (m_id, org_id, org_name, role_code, role_name, all_c, all_b, role_id) in rows {
+    for row in rows {
         let company_ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT company_id FROM mise_memberships_companies WHERE membership_id = $1 ORDER BY company_id",
         )
-        .bind(m_id)
+        .bind(row.id)
         .fetch_all(pool)
         .await?;
         let branch_ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT branch_id FROM mise_memberships_branches WHERE membership_id = $1 ORDER BY branch_id",
         )
-        .bind(m_id)
+        .bind(row.id)
         .fetch_all(pool)
         .await?;
         let permissions: Vec<String> = sqlx::query_scalar(
@@ -220,18 +232,18 @@ pub async fn serialize_user_memberships(
              JOIN mise_permissions p ON p.id = rp.permission_id
              WHERE rp.role_id = $1 ORDER BY p.code",
         )
-        .bind(role_id)
+        .bind(row.role_id)
         .fetch_all(pool)
         .await?;
         items.push(MembershipSummary {
-            id: m_id,
-            organization_id: org_id,
-            organization_name: org_name,
-            role_code,
-            role_name,
-            all_companies: all_c,
+            id: row.id,
+            organization_id: row.organization_id,
+            organization_name: row.org_name,
+            role_code: row.role_code,
+            role_name: row.role_name,
+            all_companies: row.all_companies,
             company_ids,
-            all_branches: all_b,
+            all_branches: row.all_branches,
             branch_ids,
             permissions,
         });

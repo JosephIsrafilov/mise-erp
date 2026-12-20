@@ -264,7 +264,7 @@ pub async fn dashboard_summary(
     .fetch_one(&state.pool)
     .await?;
 
-    let low_rows: Vec<(
+    type LowStockRow = (
         Uuid,
         Uuid,
         Uuid,
@@ -275,7 +275,8 @@ pub async fn dashboard_summary(
         Decimal,
         Decimal,
         String,
-    )> = sqlx::query_as(
+    );
+    let low_rows: Vec<LowStockRow> = sqlx::query_as(
         "SELECT sb.id, sb.warehouse_id, sb.location_id, sb.variant_id, p.name, pv.sku, w.name,
                 sb.on_hand_qty, COALESCE(pv.min_stock_qty, p.min_stock_qty), u.symbol
          FROM mise_stock_balances sb
@@ -349,7 +350,19 @@ pub async fn dashboard_summary(
 
     let mut recent_movements = Vec::new();
     if perms.contains("inventory.view") {
-        let rows: Vec<(Uuid, String, String, String, String, String, Decimal, String, DateTime<Utc>, Decimal)> = sqlx::query_as(
+        type RecentMovRow = (
+            Uuid,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Decimal,
+            String,
+            DateTime<Utc>,
+            Decimal,
+        );
+        let rows: Vec<RecentMovRow> = sqlx::query_as(
             "SELECT m.id, m.movement_type, m.direction, p.name, pv.sku, w.name, m.qty, m.reference_code, m.posted_at, m.total_cost
              FROM mise_stock_movements m
              JOIN mise_products p ON p.id = m.product_id

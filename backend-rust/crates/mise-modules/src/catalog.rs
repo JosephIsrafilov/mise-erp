@@ -267,7 +267,18 @@ pub async fn uoms_list(
         return Ok(Json(vec![]));
     }
     let include_inactive = q.include_inactive.as_deref() == Some("true");
-    let rows: Vec<(Uuid, Uuid, Uuid, String, Value, String, i16, bool, DateTime<Utc>)> = sqlx::query_as(
+    type UomRow = (
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        Value,
+        String,
+        i16,
+        bool,
+        DateTime<Utc>,
+    );
+    let rows: Vec<UomRow> = sqlx::query_as(
         "SELECT id, organization_id, company_id, code, name_i18n, symbol, \"precision\", is_active, created_at
          FROM mise_uoms
          WHERE company_id = ANY($1) AND ($2 = true OR is_active = true)
@@ -450,7 +461,8 @@ pub async fn uom_conversions_list(
         return Ok(Json(vec![]));
     }
     let include_inactive = q.include_inactive.as_deref() == Some("true");
-    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, String, Uuid, String, Decimal, bool)> = sqlx::query_as(
+    type UomConvRow = (Uuid, Uuid, Uuid, Uuid, String, Uuid, String, Decimal, bool);
+    let rows: Vec<UomConvRow> = sqlx::query_as(
         "SELECT uc.id, uc.organization_id, uc.company_id, uc.from_uom_id, uf.symbol, uc.to_uom_id, ut.symbol, uc.factor, uc.is_active
          FROM mise_uom_conversions uc
          JOIN mise_uoms uf ON uf.id = uc.from_uom_id
@@ -529,18 +541,20 @@ pub async fn uom_conversions_create(
 
 // ---------- Brands ----------
 
+type BrandRow = (
+    Uuid,
+    Uuid,
+    Uuid,
+    String,
+    String,
+    String,
+    bool,
+    i64,
+    DateTime<Utc>,
+);
+
 async fn fetch_brand_dto(state: &AppState, id: Uuid) -> AppResult<Value> {
-    let r: (
-        Uuid,
-        Uuid,
-        Uuid,
-        String,
-        String,
-        String,
-        bool,
-        i64,
-        DateTime<Utc>,
-    ) = sqlx::query_as(
+    let r: BrandRow = sqlx::query_as(
         "SELECT b.id, b.organization_id, b.company_id, b.code, b.name, b.description, b.is_active,
                 (SELECT COUNT(*) FROM mise_products p WHERE p.brand_id = b.id), b.created_at
          FROM mise_brands b WHERE b.id = $1",
@@ -573,17 +587,7 @@ pub async fn brands_list(
     } else {
         Some(format!("%{search}%"))
     };
-    let rows: Vec<(
-        Uuid,
-        Uuid,
-        Uuid,
-        String,
-        String,
-        String,
-        bool,
-        i64,
-        DateTime<Utc>,
-    )> = sqlx::query_as(
+    let rows: Vec<BrandRow> = sqlx::query_as(
         "SELECT b.id, b.organization_id, b.company_id, b.code, b.name, b.description, b.is_active,
                 (SELECT COUNT(*) FROM mise_products p WHERE p.brand_id = b.id), b.created_at
          FROM mise_brands b
@@ -794,8 +798,22 @@ async fn assert_no_category_cycle(
     Ok(())
 }
 
+type CatDtoRow = (
+    Uuid,
+    Uuid,
+    Uuid,
+    Option<Uuid>,
+    Option<String>,
+    String,
+    Value,
+    String,
+    i32,
+    bool,
+    i64,
+);
+
 async fn fetch_category_dto(state: &AppState, id: Uuid) -> AppResult<Value> {
-    let r: (Uuid, Uuid, Uuid, Option<Uuid>, Option<String>, String, Value, String, i32, bool, i64) = sqlx::query_as(
+    let r: CatDtoRow = sqlx::query_as(
         "SELECT c.id, c.organization_id, c.company_id, c.parent_id, p.code, c.code, c.name_i18n, c.applies_to_mode, c.sort_order, c.is_active,
                 (SELECT COUNT(*) FROM mise_products pr WHERE pr.category_id = c.id)
          FROM mise_catalog_categories c
@@ -822,7 +840,7 @@ pub async fn categories_list(
         return Ok(Json(vec![]));
     }
     let include_inactive = q.include_inactive.as_deref() == Some("true");
-    let rows: Vec<(Uuid, Uuid, Uuid, Option<Uuid>, Option<String>, String, Value, String, i32, bool, i64)> = sqlx::query_as(
+    let rows: Vec<CatDtoRow> = sqlx::query_as(
         "SELECT c.id, c.organization_id, c.company_id, c.parent_id, p.code, c.code, c.name_i18n, c.applies_to_mode, c.sort_order, c.is_active,
                 (SELECT COUNT(*) FROM mise_products pr WHERE pr.category_id = c.id)
          FROM mise_catalog_categories c
@@ -916,7 +934,8 @@ pub async fn categories_patch(
 ) -> AppResult<Json<Value>> {
     let user = state.require_user(&headers).await?;
     let cat_id = parse_uuid_param(&id, "id")?;
-    let row: Option<(Uuid, Uuid, Option<Uuid>, String, Value, String, i32, bool)> = sqlx::query_as(
+    type CatPatchRow = (Uuid, Uuid, Option<Uuid>, String, Value, String, i32, bool);
+    let row: Option<CatPatchRow> = sqlx::query_as(
         "SELECT company_id, organization_id, parent_id, code, name_i18n, applies_to_mode, sort_order, is_active FROM mise_catalog_categories WHERE id=$1",
     ).bind(cat_id).fetch_optional(&state.pool).await?;
     let (cid, oid, mut parent, mut code, mut name_i18n, mut mode, mut sort_order, mut active) =
@@ -1420,7 +1439,19 @@ pub async fn price_lists_patch(
 ) -> AppResult<Json<Value>> {
     let user = state.require_user(&headers).await?;
     let pid = parse_uuid_param(&id, "id")?;
-    let row: Option<(Uuid, Uuid, Option<Uuid>, String, String, String, bool, Option<NaiveDate>, Option<NaiveDate>, bool)> = sqlx::query_as(
+    type PriceListPatchRow = (
+        Uuid,
+        Uuid,
+        Option<Uuid>,
+        String,
+        String,
+        String,
+        bool,
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+        bool,
+    );
+    let row: Option<PriceListPatchRow> = sqlx::query_as(
         "SELECT company_id, organization_id, branch_id, code, name, currency, is_default, valid_from, valid_to, is_active FROM mise_price_lists WHERE id=$1",
     ).bind(pid).fetch_optional(&state.pool).await?;
     let (cid, oid, mut branch, mut code, mut name, mut cur, mut is_def, mut vf, mut vt, mut active) =
@@ -1524,7 +1555,20 @@ pub async fn price_list_items_list(
             .await?;
     let cid = cid.ok_or_else(|| AppError::NotFound("Price list not found.".into()))?;
     require_company_perm(&state, &user, cid, "catalog.view").await?;
-    let rows: Vec<(Uuid, Uuid, Uuid, String, String, Option<Uuid>, Option<String>, Decimal, Decimal, Option<NaiveDate>, Option<NaiveDate>)> = sqlx::query_as(
+    type PriceListItemRow = (
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Option<Uuid>,
+        Option<String>,
+        Decimal,
+        Decimal,
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+    );
+    let rows: Vec<PriceListItemRow> = sqlx::query_as(
         "SELECT i.id, i.price_list_id, i.product_id, p.name, p.sku, i.variant_id, v.sku, i.price, i.min_qty, i.valid_from, i.valid_to
          FROM mise_price_list_items i
          JOIN mise_products p ON p.id = i.product_id
@@ -1623,7 +1667,7 @@ async fn fetch_barcodes_for_product(
     product_id: Uuid,
     variant_id: Option<Uuid>,
 ) -> AppResult<Vec<Value>> {
-    let rows: Vec<(
+    type BarcodeRow = (
         Uuid,
         Uuid,
         Uuid,
@@ -1633,7 +1677,8 @@ async fn fetch_barcodes_for_product(
         String,
         bool,
         bool,
-    )> = if let Some(vid) = variant_id {
+    );
+    let rows: Vec<BarcodeRow> = if let Some(vid) = variant_id {
         sqlx::query_as(
             "SELECT id, organization_id, company_id, product_id, variant_id, code, barcode_type, is_primary, is_active
              FROM mise_barcodes WHERE variant_id=$1 ORDER BY is_primary DESC, code",
@@ -1781,7 +1826,8 @@ async fn fetch_product_detail_dto(
         variants.push(fetch_variant_dto(state, *vid, include_cost).await?);
     }
     let barcodes = fetch_barcodes_for_product(state, product_id, None).await?;
-    let img_rows: Vec<(Uuid, Uuid, Option<Uuid>, String, String, i32, bool)> = sqlx::query_as(
+    type ImgRow = (Uuid, Uuid, Option<Uuid>, String, String, i32, bool);
+    let img_rows: Vec<ImgRow> = sqlx::query_as(
         "SELECT id, product_id, variant_id, image_url, alt_text, sort_order, is_primary
          FROM mise_product_images WHERE product_id=$1 ORDER BY is_primary DESC, sort_order, created_at",
     ).bind(product_id).fetch_all(&state.pool).await?;
@@ -2555,7 +2601,7 @@ pub async fn products_bulk_update(
     let delta_pct = opt_dec_field(&body, "retail_price_delta_percent")?.flatten();
 
     let mut tx = state.pool.begin().await?;
-    let rows: Vec<(
+    type BulkProdRow = (
         Uuid,
         Decimal,
         Decimal,
@@ -2563,7 +2609,8 @@ pub async fn products_bulk_update(
         Option<Uuid>,
         Option<Uuid>,
         bool,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<BulkProdRow> = sqlx::query_as(
         "SELECT id, retail_price, min_price, min_stock_qty, category_id, brand_id, is_archived
          FROM mise_products WHERE company_id = $1 AND id = ANY($2) FOR UPDATE",
     )

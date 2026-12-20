@@ -555,6 +555,7 @@ async fn ensure_profile(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn upsert_membership(
     tx: &mut Transaction<'_, Postgres>,
     user_id: Uuid,
@@ -969,6 +970,7 @@ async fn seed_demo(pool: &PgPool) -> anyhow::Result<()> {
 
 // ---------- Catalog Seed Helpers ----------
 
+#[allow(clippy::too_many_arguments)]
 async fn ensure_uom(
     tx: &mut Transaction<'_, Postgres>,
     oid: Uuid,
@@ -1020,6 +1022,7 @@ async fn ensure_brand(
     Ok(id)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ensure_cat(
     tx: &mut Transaction<'_, Postgres>,
     oid: Uuid,
@@ -1150,6 +1153,7 @@ async fn ensure_product(
     Ok((pid, vid))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ensure_variant(
     tx: &mut Transaction<'_, Postgres>,
     oid: Uuid,
@@ -1185,6 +1189,7 @@ async fn ensure_variant(
     Ok(vid)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ensure_supplier(
     tx: &mut Transaction<'_, Postgres>,
     oid: Uuid,
@@ -1226,6 +1231,16 @@ async fn ensure_supplier(
     Ok(sid)
 }
 
+type SeedPoItem<'a> = (
+    Uuid,
+    Uuid,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<NaiveDate>,
+);
+
 #[allow(clippy::too_many_arguments)]
 async fn post_demo_po_grn(
     tx: &mut Transaction<'_, Postgres>,
@@ -1238,7 +1253,7 @@ async fn post_demo_po_grn(
     po_num: &str,
     grn_num: &str,
     received_at: chrono::DateTime<Utc>,
-    items: Vec<(Uuid, Uuid, &str, &str, &str, &str, Option<NaiveDate>)>, // (pid, vid, ord_qty, rec_qty, cost, lot, exp)
+    items: Vec<SeedPoItem<'_>>, // (pid, vid, ord_qty, rec_qty, cost, lot, exp)
 ) -> anyhow::Result<()> {
     let po_id = if let Some(id) = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM mise_purchase_orders WHERE company_id=$1 AND number=$2",
