@@ -1,0 +1,3070 @@
+use std::collections::HashMap;
+use std::env;
+
+use anyhow::{bail, Context};
+use chrono::{Duration, NaiveDate, Utc};
+use clap::{Parser, Subcommand};
+use mise_core::audit::record_audit_event;
+use mise_core::db::create_pool;
+use mise_core::decimal::{q4, ZERO};
+use mise_core::password::{hash_password_django_pbkdf2, verify_password_django};
+use mise_core::AppConfig;
+use mise_modules::inventory::{
+    ensure_warehouse_locations_tx, get_default_location_tx, load_location_ctx_tx,
+    rebuild_stock_balances_for_company, receive_stock_tx,
+};
+use mise_modules::profiles::find_template;
+use rust_decimal::Decimal;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
+
+#[derive(Parser)]
+#[command(
+    name = "mise-admin",
+    about = "Mise Rust administration, migration, seeding & verification CLI"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Apply SQLx schema migrations to a clean or already-adopted database.
+    Migrate,
+    /// Adopt an existing Django-created PostgreSQL schema safely without re-running DDL.
+    AdoptDjangoSchema,
+    /// Idempotently seed RBAC permissions/roles, demo orgs, companies, branches, profiles & users.
+    SeedDemo,
+    /// Idempotently seed 58 catalog products, attributes, suppliers, FIFO batches & inventory documents.
+    SeedCatalog,
+    /// Verify schema, balances-vs-ledger parity, FIFO invariants, and row counts.
+    Verify,
+    /// Rebuild mise_stock_balances purely from immutable mise_stock_movements + active reservations.
+    RebuildStock,
+    /// Bulk-generate synthetic products + balances + batches for isolated performance benchmarks.
+    BenchSeed {
+        #[arg(long, default_value_t = 10000)]
+        count: usize,
+        #[arg(long, default_value = "MISE-RET")]
+        company_code: String,
+    },
+}
+
+const REQUIRED_TABLES: &[&str] = &[
+    "mise_users",
+    "mise_organizations",
+    "mise_companies",
+    "mise_branches",
+    "mise_warehouses",
+    "mise_business_profiles",
+    "mise_category_configs",
+    "mise_roles",
+    "mise_permissions",
+    "mise_memberships",
+    "mise_audit_logs",
+    "mise_uoms",
+    "mise_brands",
+    "mise_catalog_categories",
+    "mise_attribute_definitions",
+    "mise_attribute_values",
+    "mise_products",
+    "mise_product_variants",
+    "mise_barcodes",
+    "mise_stock_locations",
+    "mise_stock_balances",
+    "mise_stock_batches",
+    "mise_stock_movements",
+    "mise_stock_movement_allocations",
+    "mise_stock_reservations",
+    "mise_stock_transfers",
+    "mise_stock_adjustments",
+    "mise_inventory_counts",
+    "mise_suppliers",
+    "mise_purchase_orders",
+    "mise_goods_receipts",
+    "token_blacklist_outstandingtoken",
+    "token_blacklist_blacklistedtoken",
+];
+
+async fn adopt_django_schema(pool: &PgPool) -> anyhow::Result<()> {
+    let existing: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'",
+    )
+    .fetch_all(pool)
+    .await?;
+    let missing: Vec<&&str> = REQUIRED_TABLES
+        .iter()
+        .filter(|t| !existing.iter().any(|e| e == **t))
+        .collect();
+    if !missing.is_empty() {
+        bail!("Cannot adopt schema; missing tables: {:?}", missing);
+    }
+
+    let fk_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.table_constraints
+         WHERE table_schema='public' AND constraint_type='FOREIGN KEY' AND table_name LIKE 'mise_%'",
+    )
+    .fetch_one(pool)
+    .await?;
+    let idx_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_indexes WHERE schemaname='public' AND tablename LIKE 'mise_%'",
+    )
+    .fetch_one(pool)
+    .await?;
+    let chk_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.table_constraints
+         WHERE table_schema='public' AND constraint_type='CHECK' AND table_name LIKE 'mise_%'",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+            version BIGINT PRIMARY KEY,
+            description TEXT NOT NULL,
+            installed_on TIMESTAMPTZ NOT NULL DEFAULT now(),
+            success BOOLEAN NOT NULL,
+            checksum BYTEA NOT NULL,
+            execution_time BIGINT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    let first = MIGRATOR
+        .iter()
+        .next()
+        .context("No SQLx migrations embedded")?;
+    let already: Option<bool> =
+        sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version = $1")
+            .bind(first.version)
+            .fetch_optional(pool)
+            .await?;
+    if already == Some(true) {
+        println!(
+            "Schema already adopted (version={}, fks={}, indexes={}, checks={}).",
+            first.version, fk_count, idx_count, chk_count
+        );
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES ($1, $2, true, $3, 0)",
+    )
+    .bind(first.version)
+    .bind(first.description.as_ref())
+    .bind(first.checksum.as_ref())
+    .execute(pool)
+    .await?;
+
+    println!(
+        "Adopted Django schema as SQLx migration version={} ({}) — tables={}, fks={}, indexes={}, checks={}",
+        first.version, first.description, REQUIRED_TABLES.len(), fk_count, idx_count, chk_count
+    );
+    Ok(())
+}
+
+// ---------- RBAC + Demo Seed ----------
+
+const PERMS: &[(&str, &str, &str, &str)] = &[
+    (
+        "org.manage",
+        "Manage organization",
+        "organization",
+        "Edit organization settings and structure",
+    ),
+    (
+        "company.view",
+        "View companies",
+        "organization",
+        "View assigned companies",
+    ),
+    (
+        "company.manage",
+        "Manage companies",
+        "organization",
+        "Create and edit companies",
+    ),
+    (
+        "branch.view",
+        "View branches",
+        "organization",
+        "View assigned branches",
+    ),
+    (
+        "branch.manage",
+        "Manage branches",
+        "organization",
+        "Create and edit branches",
+    ),
+    (
+        "warehouse.view",
+        "View warehouses",
+        "inventory",
+        "View assigned warehouses",
+    ),
+    (
+        "warehouse.manage",
+        "Manage warehouses",
+        "inventory",
+        "Manage warehouse stock settings",
+    ),
+    (
+        "profile.view",
+        "View business profile",
+        "profiles",
+        "Read branch business mode and template",
+    ),
+    (
+        "profile.manage",
+        "Manage business profile",
+        "profiles",
+        "Change business mode, template, and flags",
+    ),
+    (
+        "category.view",
+        "View categories",
+        "catalog",
+        "Read configured product/service categories",
+    ),
+    (
+        "category.manage",
+        "Manage categories",
+        "catalog",
+        "Create, edit, or disable configurable categories",
+    ),
+    (
+        "catalog.view",
+        "View product catalog",
+        "catalog",
+        "Browse products, variants, attributes, brands, UoM, and price lists",
+    ),
+    (
+        "catalog.manage",
+        "Manage product catalog",
+        "catalog",
+        "Create, edit, archive, and bulk-update catalog items",
+    ),
+    (
+        "inventory.view",
+        "View inventory",
+        "inventory",
+        "View stock locations, balances, movements, and counts",
+    ),
+    (
+        "inventory.manage",
+        "Manage inventory",
+        "inventory",
+        "Post transfers, adjustments, reservations, and inventory counts",
+    ),
+    (
+        "purchasing.view",
+        "View purchasing",
+        "purchasing",
+        "View suppliers, purchase orders, and goods receipts",
+    ),
+    (
+        "purchasing.manage",
+        "Manage purchasing",
+        "purchasing",
+        "Create suppliers, purchase orders, and post goods receipts",
+    ),
+    (
+        "pos.sell",
+        "Create POS sales",
+        "pos",
+        "Sell items, dishes, or services at assigned branch",
+    ),
+    (
+        "pos.refund",
+        "Issue POS refunds",
+        "pos",
+        "Process refunds against existing sales",
+    ),
+    (
+        "tables.manage",
+        "Manage dining tables",
+        "restaurant",
+        "Open and manage dining room tables",
+    ),
+    (
+        "kitchen.view",
+        "View kitchen queue",
+        "restaurant",
+        "View preparation queue without payment/cost data",
+    ),
+    (
+        "finance.view_cost",
+        "View cost prices",
+        "finance",
+        "Read purchase costs and cost basis",
+    ),
+    (
+        "finance.view_margin",
+        "View margins",
+        "finance",
+        "Read gross margin metrics",
+    ),
+    (
+        "finance.view_profit",
+        "View profit",
+        "finance",
+        "Read gross/net profit metrics",
+    ),
+    (
+        "finance.view_reports",
+        "View financial reports",
+        "finance",
+        "Access financial and sales summary reports",
+    ),
+    (
+        "admin.settings",
+        "Admin settings",
+        "admin",
+        "Change administrative platform settings",
+    ),
+    (
+        "users.manage",
+        "Manage users & memberships",
+        "admin",
+        "Assign users, roles, and branch scopes",
+    ),
+    (
+        "audit.view",
+        "View audit logs",
+        "security",
+        "Read tenant-scoped audit trail",
+    ),
+];
+
+fn role_specs() -> Vec<(&'static str, &'static str, &'static str, Vec<&'static str>)> {
+    let all: Vec<&'static str> = PERMS.iter().map(|p| p.0).collect();
+    vec![
+        ("owner", "Owner", "Full access across all owned organizations, companies, branches, and financials.", all.clone()),
+        ("administrator", "Administrator", "Platform and organization administrator with settings, user management, and audit access.", all),
+        ("manager", "Manager", "Branch/company operations manager with catalog, inventory, purchasing, profile, and financial visibility (no admin settings).", vec![
+            "company.view","branch.view","warehouse.view","profile.view","profile.manage","category.view","category.manage",
+            "catalog.view","catalog.manage","inventory.view","inventory.manage","purchasing.view","purchasing.manage",
+            "pos.sell","pos.refund","tables.manage","finance.view_cost","finance.view_margin","finance.view_profit","finance.view_reports","audit.view"
+        ]),
+        ("cashier", "Cashier", "POS operator restricted to assigned branch; NO access to purchase prices, cost, margin, profit, purchasing, reports, or admin settings.", vec![
+            "branch.view","profile.view","category.view","catalog.view","inventory.view","pos.sell","pos.refund"
+        ]),
+        ("accountant", "Accountant", "Financial reconciliation, cost/margin/profit reporting, purchasing read, and audit trail access.", vec![
+            "company.view","branch.view","catalog.view","inventory.view","purchasing.view",
+            "finance.view_cost","finance.view_margin","finance.view_profit","finance.view_reports","audit.view"
+        ]),
+        ("warehouse_manager", "Warehouse Manager", "Warehouse operations, purchasing receipts, and stock cost visibility for assigned branches.", vec![
+            "branch.view","warehouse.view","warehouse.manage","category.view","catalog.view",
+            "inventory.view","inventory.manage","purchasing.view","purchasing.manage","finance.view_cost"
+        ]),
+        ("waiter", "Waiter", "Dining room table and order handling without financial or admin access.", vec![
+            "branch.view","profile.view","category.view","catalog.view","inventory.view","pos.sell","tables.manage"
+        ]),
+        ("kitchen_staff", "Kitchen Staff", "Kitchen preparation queue only; no pricing, payments, or customer data.", vec![
+            "branch.view","profile.view","catalog.view","inventory.view","kitchen.view"
+        ]),
+    ]
+}
+
+async fn upsert_user(
+    tx: &mut Transaction<'_, Postgres>,
+    email: &str,
+    full_name: &str,
+    password: &str,
+    lang: &str,
+) -> anyhow::Result<Uuid> {
+    let lower = email.to_ascii_lowercase();
+    if let Some((id, existing_hash)) = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id, password FROM mise_users WHERE lower(email)=$1 LIMIT 1",
+    )
+    .bind(&lower)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        if !verify_password_django(password, &existing_hash) {
+            let new_hash = hash_password_django_pbkdf2(password)?;
+            sqlx::query("UPDATE mise_users SET password=$1, updated_at=$2 WHERE id=$3")
+                .bind(&new_hash)
+                .bind(Utc::now())
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+        }
+        return Ok(id);
+    }
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    let hash = hash_password_django_pbkdf2(password)?;
+    sqlx::query(
+        "INSERT INTO mise_users (id, password, last_login, is_superuser, is_staff, is_active, created_at, updated_at, email, full_name, preferred_language)
+         VALUES ($1,$2,NULL,false,false,true,$3,$3,$4,$5,$6)",
+    )
+    .bind(id).bind(&hash).bind(now).bind(&lower).bind(full_name).bind(lang)
+    .execute(&mut **tx).await?;
+    Ok(id)
+}
+
+async fn get_or_create_org(
+    tx: &mut Transaction<'_, Postgres>,
+    slug: &str,
+    name: &str,
+    owner_id: Uuid,
+    lang: &str,
+) -> anyhow::Result<Uuid> {
+    if let Some(id) =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM mise_organizations WHERE slug=$1")
+            .bind(slug)
+            .fetch_optional(&mut **tx)
+            .await?
+    {
+        return Ok(id);
+    }
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO mise_organizations (id, created_at, updated_at, name, slug, default_currency, default_language, is_active, owner_id)
+         VALUES ($1,$2,$2,$3,$4,'AZN',$5,true,$6)",
+    ).bind(id).bind(now).bind(name).bind(slug).bind(lang).bind(owner_id).execute(&mut **tx).await?;
+    Ok(id)
+}
+
+async fn get_or_create_company(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    code: &str,
+    name: &str,
+    legal: &str,
+) -> anyhow::Result<Uuid> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_companies WHERE organization_id=$1 AND code=$2",
+    )
+    .bind(org_id)
+    .bind(code)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        return Ok(id);
+    }
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO mise_companies (id, created_at, updated_at, organization_id, code, name, legal_name, tax_id, currency, timezone, is_active)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,'','AZN','Asia/Baku',true)",
+    ).bind(id).bind(now).bind(org_id).bind(code).bind(name).bind(legal).execute(&mut **tx).await?;
+    Ok(id)
+}
+
+async fn get_or_create_branch(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    comp_id: Uuid,
+    code: &str,
+    name: &str,
+    addr: &str,
+) -> anyhow::Result<Uuid> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_branches WHERE company_id=$1 AND code=$2",
+    )
+    .bind(comp_id)
+    .bind(code)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        return Ok(id);
+    }
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO mise_branches (id, created_at, updated_at, organization_id, company_id, code, name, address, phone, is_active)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,'',true)",
+    ).bind(id).bind(now).bind(org_id).bind(comp_id).bind(code).bind(name).bind(addr).execute(&mut **tx).await?;
+    Ok(id)
+}
+
+async fn get_or_create_wh(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    comp_id: Uuid,
+    branch_id: Uuid,
+    code: &str,
+    name: &str,
+    is_default: bool,
+) -> anyhow::Result<Uuid> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_warehouses WHERE company_id=$1 AND code=$2",
+    )
+    .bind(comp_id)
+    .bind(code)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        return Ok(id);
+    }
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO mise_warehouses (id, created_at, updated_at, organization_id, company_id, branch_id, code, name, is_default, is_active)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,true)",
+    ).bind(id).bind(now).bind(org_id).bind(comp_id).bind(branch_id).bind(code).bind(name).bind(is_default).execute(&mut **tx).await?;
+    Ok(id)
+}
+
+async fn ensure_profile(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    comp_id: Uuid,
+    branch_id: Uuid,
+    template_code: &str,
+    mode: &str,
+) -> anyhow::Result<()> {
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM mise_business_profiles WHERE branch_id=$1")
+            .bind(branch_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if exists.is_some() {
+        return Ok(());
+    }
+    let tmpl = find_template(template_code).context("unknown template")?;
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO mise_business_profiles
+         (id, created_at, updated_at, organization_id, company_id, branch_id, mode, enabled_modes, template_code, feature_flags, catalog_attribute_schema, receipt_settings, updated_by_id)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{\"show_tax_line\":false,\"currency\":\"AZN\"}'::jsonb,NULL)",
+    ).bind(Uuid::new_v4()).bind(now).bind(org_id).bind(comp_id).bind(branch_id).bind(mode)
+     .bind(&tmpl["enabled_modes"]).bind(template_code).bind(&tmpl["feature_flags"]).bind(&tmpl["attributes"])
+     .execute(&mut **tx).await?;
+    if let Some(cats) = tmpl.get("default_categories").and_then(|v| v.as_array()) {
+        for (idx, cat) in cats.iter().enumerate() {
+            let ccode = cat["code"].as_str().unwrap_or("cat");
+            sqlx::query(
+                "INSERT INTO mise_category_configs
+                 (id, created_at, updated_at, organization_id, company_id, branch_id, code, name_i18n, applies_to_mode, attribute_definitions, sort_order, is_active)
+                 VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,true)
+                 ON CONFLICT DO NOTHING",
+            ).bind(Uuid::new_v4()).bind(now).bind(org_id).bind(comp_id).bind(branch_id).bind(ccode)
+             .bind(&cat["name_i18n"]).bind(mode).bind(&tmpl["attributes"]).bind(((idx + 1) * 10) as i32)
+             .execute(&mut **tx).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn upsert_membership(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    org_id: Uuid,
+    role_id: Uuid,
+    all_companies: bool,
+    all_branches: bool,
+    company_ids: &[Uuid],
+    branch_ids: &[Uuid],
+) -> anyhow::Result<Uuid> {
+    let mid = if let Some(existing) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_memberships WHERE user_id=$1 AND organization_id=$2 AND role_id=$3",
+    )
+    .bind(user_id)
+    .bind(org_id)
+    .bind(role_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        sqlx::query("UPDATE mise_memberships SET all_companies=$1, all_branches=$2, is_active=true, updated_at=$3 WHERE id=$4")
+            .bind(all_companies).bind(all_branches).bind(Utc::now()).bind(existing).execute(&mut **tx).await?;
+        existing
+    } else {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT INTO mise_memberships (id, created_at, updated_at, user_id, organization_id, role_id, all_companies, all_branches, is_active)
+             VALUES ($1,$2,$2,$3,$4,$5,$6,$7,true)",
+        ).bind(id).bind(now).bind(user_id).bind(org_id).bind(role_id).bind(all_companies).bind(all_branches).execute(&mut **tx).await?;
+        id
+    };
+    sqlx::query("DELETE FROM mise_memberships_companies WHERE membership_id=$1")
+        .bind(mid)
+        .execute(&mut **tx)
+        .await?;
+    for cid in company_ids {
+        sqlx::query("INSERT INTO mise_memberships_companies (membership_id, company_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+            .bind(mid).bind(cid).execute(&mut **tx).await?;
+    }
+    sqlx::query("DELETE FROM mise_memberships_branches WHERE membership_id=$1")
+        .bind(mid)
+        .execute(&mut **tx)
+        .await?;
+    for bid in branch_ids {
+        sqlx::query("INSERT INTO mise_memberships_branches (membership_id, branch_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+            .bind(mid).bind(bid).execute(&mut **tx).await?;
+    }
+    Ok(mid)
+}
+
+async fn seed_demo(pool: &PgPool) -> anyhow::Result<()> {
+    let owner_pw =
+        env::var("MISE_DEMO_OWNER_PASSWORD").context("MISE_DEMO_OWNER_PASSWORD required")?;
+    let manager_pw =
+        env::var("MISE_DEMO_MANAGER_PASSWORD").context("MISE_DEMO_MANAGER_PASSWORD required")?;
+    let cashier_pw =
+        env::var("MISE_DEMO_CASHIER_PASSWORD").context("MISE_DEMO_CASHIER_PASSWORD required")?;
+    let accountant_pw =
+        env::var("MISE_DEMO_ACCOUNTANT_PASSWORD").unwrap_or_else(|_| manager_pw.clone());
+    let other_pw = env::var("MISE_DEMO_OTHER_ORG_PASSWORD")
+        .context("MISE_DEMO_OTHER_ORG_PASSWORD required")?;
+
+    let mut tx = pool.begin().await?;
+    let now = Utc::now();
+    let mut perm_ids: HashMap<&str, Uuid> = HashMap::new();
+    for (code, name, cat, desc) in PERMS {
+        if let Some(id) =
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM mise_permissions WHERE code=$1")
+                .bind(*code)
+                .fetch_optional(&mut *tx)
+                .await?
+        {
+            sqlx::query(
+                "UPDATE mise_permissions SET name=$1, category=$2, description=$3, updated_at=$4 WHERE id=$5",
+            )
+            .bind(*name)
+            .bind(*cat)
+            .bind(*desc)
+            .bind(now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            perm_ids.insert(*code, id);
+        } else {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO mise_permissions (id, created_at, updated_at, code, name, category, description) VALUES ($1,$2,$2,$3,$4,$5,$6)")
+                .bind(id).bind(now).bind(*code).bind(*name).bind(*cat).bind(*desc).execute(&mut *tx).await?;
+            perm_ids.insert(*code, id);
+        }
+    }
+
+    let mut role_ids: HashMap<&str, Uuid> = HashMap::new();
+    for (code, name, desc, p_codes) in role_specs() {
+        let rid = if let Some(id) =
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM mise_roles WHERE code=$1")
+                .bind(code)
+                .fetch_optional(&mut *tx)
+                .await?
+        {
+            sqlx::query(
+                "UPDATE mise_roles SET name=$1, description=$2, is_system=true WHERE id=$3",
+            )
+            .bind(name)
+            .bind(desc)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            id
+        } else {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO mise_roles (id, created_at, updated_at, code, name, description, is_system) VALUES ($1,$2,$2,$3,$4,$5,true)")
+                .bind(id).bind(now).bind(code).bind(name).bind(desc).execute(&mut *tx).await?;
+            id
+        };
+        sqlx::query("DELETE FROM mise_roles_permissions WHERE role_id=$1")
+            .bind(rid)
+            .execute(&mut *tx)
+            .await?;
+        for pc in p_codes {
+            sqlx::query("INSERT INTO mise_roles_permissions (role_id, permission_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+                .bind(rid).bind(perm_ids[pc]).execute(&mut *tx).await?;
+        }
+        role_ids.insert(code, rid);
+    }
+
+    let owner = upsert_user(&mut tx, "owner@mise.az", "Анар Алиев", &owner_pw, "ru").await?;
+    let manager = upsert_user(
+        &mut tx,
+        "manager@mise.az",
+        "Лейла Мамедова",
+        &manager_pw,
+        "ru",
+    )
+    .await?;
+    let cashier = upsert_user(
+        &mut tx,
+        "cashier@mise.az",
+        "Эльчин Гасанов",
+        &cashier_pw,
+        "ru",
+    )
+    .await?;
+    let accountant = upsert_user(
+        &mut tx,
+        "accountant@mise.az",
+        "Наргиз Гусейнова",
+        &accountant_pw,
+        "az",
+    )
+    .await?;
+    let other_owner = upsert_user(
+        &mut tx,
+        "other@caspian.az",
+        "Рашад Керимов",
+        &other_pw,
+        "az",
+    )
+    .await?;
+
+    let org_mise = get_or_create_org(&mut tx, "mise-holding", "Mise Holding", owner, "ru").await?;
+    let c_ret = get_or_create_company(
+        &mut tx,
+        org_mise,
+        "MISE-RET",
+        "Mise Retail Group",
+        "Mise Retail MMC",
+    )
+    .await?;
+    let c_hosp = get_or_create_company(
+        &mut tx,
+        org_mise,
+        "MISE-HOSP",
+        "Mise Hospitality",
+        "Mise Hospitality MMC",
+    )
+    .await?;
+    let c_srv = get_or_create_company(
+        &mut tx,
+        org_mise,
+        "MISE-SRV",
+        "Mise Studio",
+        "Mise Studio MMC",
+    )
+    .await?;
+
+    let b_ret_main = get_or_create_branch(
+        &mut tx,
+        org_mise,
+        c_ret,
+        "RET-MAIN",
+        "Флагманский магазин",
+        "Баку, пр. Нефтяников, 12",
+    )
+    .await?;
+    let b_ret_tire = get_or_create_branch(
+        &mut tx,
+        org_mise,
+        c_ret,
+        "RET-TIRE",
+        "Шинный центр Баку",
+        "Баку, ул. Бабека, 48",
+    )
+    .await?;
+    let b_cafe = get_or_create_branch(
+        &mut tx,
+        org_mise,
+        c_hosp,
+        "HOSP-CAFE",
+        "Кофейня Низами",
+        "Баку, ул. Низами, 74",
+    )
+    .await?;
+    let b_srv = get_or_create_branch(
+        &mut tx,
+        org_mise,
+        c_srv,
+        "SRV-MAIN",
+        "Сервис-центр",
+        "Баку, ул. Азадлыг, 29",
+    )
+    .await?;
+
+    get_or_create_wh(
+        &mut tx,
+        org_mise,
+        c_ret,
+        b_ret_main,
+        "WH-RET-1",
+        "Основной склад магазина",
+        true,
+    )
+    .await?;
+    get_or_create_wh(
+        &mut tx,
+        org_mise,
+        c_ret,
+        b_ret_tire,
+        "WH-TIRE-1",
+        "Склад шин",
+        true,
+    )
+    .await?;
+    get_or_create_wh(
+        &mut tx,
+        org_mise,
+        c_hosp,
+        b_cafe,
+        "WH-CAFE-1",
+        "Склад кухни и бара",
+        true,
+    )
+    .await?;
+    get_or_create_wh(
+        &mut tx,
+        org_mise,
+        c_srv,
+        b_srv,
+        "WH-SRV-1",
+        "Склад запчастей сервиса",
+        true,
+    )
+    .await?;
+
+    ensure_profile(&mut tx, org_mise, c_ret, b_ret_main, "clothing", "retail").await?;
+    ensure_profile(&mut tx, org_mise, c_ret, b_ret_tire, "tire_shop", "hybrid").await?;
+    ensure_profile(&mut tx, org_mise, c_hosp, b_cafe, "cafe", "restaurant").await?;
+    ensure_profile(
+        &mut tx,
+        org_mise,
+        c_srv,
+        b_srv,
+        "repair_service",
+        "services",
+    )
+    .await?;
+
+    upsert_membership(
+        &mut tx,
+        owner,
+        org_mise,
+        role_ids["owner"],
+        true,
+        true,
+        &[],
+        &[],
+    )
+    .await?;
+    upsert_membership(
+        &mut tx,
+        manager,
+        org_mise,
+        role_ids["manager"],
+        false,
+        true,
+        &[c_ret],
+        &[],
+    )
+    .await?;
+    upsert_membership(
+        &mut tx,
+        cashier,
+        org_mise,
+        role_ids["cashier"],
+        false,
+        false,
+        &[c_ret],
+        &[b_ret_main],
+    )
+    .await?;
+    upsert_membership(
+        &mut tx,
+        accountant,
+        org_mise,
+        role_ids["accountant"],
+        true,
+        true,
+        &[],
+        &[],
+    )
+    .await?;
+
+    let org_casp = get_or_create_org(
+        &mut tx,
+        "caspian-motors",
+        "Caspian Motors",
+        other_owner,
+        "az",
+    )
+    .await?;
+    let c_casp = get_or_create_company(
+        &mut tx,
+        org_casp,
+        "CASP-AUTO",
+        "Caspian Auto LLC",
+        "Caspian Auto MMC",
+    )
+    .await?;
+    let b_casp = get_or_create_branch(
+        &mut tx,
+        org_casp,
+        c_casp,
+        "CASP-01",
+        "Салон Гянджа",
+        "Гянджа, пр. Гейдара Алиева, 10",
+    )
+    .await?;
+    get_or_create_wh(
+        &mut tx,
+        org_casp,
+        c_casp,
+        b_casp,
+        "WH-CASP-1",
+        "Склад автозапчастей",
+        true,
+    )
+    .await?;
+    ensure_profile(&mut tx, org_casp, c_casp, b_casp, "auto_parts", "retail").await?;
+    upsert_membership(
+        &mut tx,
+        other_owner,
+        org_casp,
+        role_ids["owner"],
+        true,
+        true,
+        &[],
+        &[],
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    let has_seed_log: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mise_audit_logs WHERE organization_id=$1 AND action='seed.completed')",
+    ).bind(org_mise).fetch_one(pool).await?;
+    if !has_seed_log {
+        let _ = record_audit_event(
+            pool,
+            "seed.completed",
+            "organization",
+            &org_mise.to_string(),
+            None,
+            "system@mise.local",
+            Some(org_mise),
+            None,
+            None,
+            json!({"seed": "mise-admin seed-demo"}),
+        )
+        .await;
+    }
+
+    let p_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_permissions")
+        .fetch_one(pool)
+        .await?;
+    let r_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_roles")
+        .fetch_one(pool)
+        .await?;
+    let o_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_organizations")
+        .fetch_one(pool)
+        .await?;
+    let c_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_companies")
+        .fetch_one(pool)
+        .await?;
+    let b_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_branches")
+        .fetch_one(pool)
+        .await?;
+    let u_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_users")
+        .fetch_one(pool)
+        .await?;
+    println!("Mise demo seed complete: perms={p_cnt}, roles={r_cnt}, orgs={o_cnt}, companies={c_cnt}, branches={b_cnt}, users={u_cnt}");
+    Ok(())
+}
+
+// ---------- Catalog Seed Helpers ----------
+
+async fn ensure_uom(
+    tx: &mut Transaction<'_, Postgres>,
+    oid: Uuid,
+    cid: Uuid,
+    code: &str,
+    ru: &str,
+    az: &str,
+    en: &str,
+    sym: &str,
+    prec: i16,
+) -> anyhow::Result<Uuid> {
+    if let Some(id) =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM mise_uoms WHERE company_id=$1 AND code=$2")
+            .bind(cid)
+            .bind(code)
+            .fetch_optional(&mut **tx)
+            .await?
+    {
+        return Ok(id);
+    }
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query("INSERT INTO mise_uoms (id, created_at, updated_at, organization_id, company_id, code, name_i18n, symbol, \"precision\", is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,true)")
+        .bind(id).bind(now).bind(oid).bind(cid).bind(code).bind(json!({"ru": ru, "az": az, "en": en})).bind(sym).bind(prec).execute(&mut **tx).await?;
+    Ok(id)
+}
+
+async fn ensure_brand(
+    tx: &mut Transaction<'_, Postgres>,
+    oid: Uuid,
+    cid: Uuid,
+    code: &str,
+    name: &str,
+    desc: &str,
+) -> anyhow::Result<Uuid> {
+    if let Some(id) =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM mise_brands WHERE company_id=$1 AND code=$2")
+            .bind(cid)
+            .bind(code)
+            .fetch_optional(&mut **tx)
+            .await?
+    {
+        return Ok(id);
+    }
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query("INSERT INTO mise_brands (id, created_at, updated_at, organization_id, company_id, code, name, description, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,true)")
+        .bind(id).bind(now).bind(oid).bind(cid).bind(code).bind(name).bind(desc).execute(&mut **tx).await?;
+    Ok(id)
+}
+
+async fn ensure_cat(
+    tx: &mut Transaction<'_, Postgres>,
+    oid: Uuid,
+    cid: Uuid,
+    code: &str,
+    ru: &str,
+    az: &str,
+    en: &str,
+    mode: &str,
+    parent: Option<Uuid>,
+    sort: i32,
+) -> anyhow::Result<Uuid> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_catalog_categories WHERE company_id=$1 AND code=$2",
+    )
+    .bind(cid)
+    .bind(code)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        return Ok(id);
+    }
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query("INSERT INTO mise_catalog_categories (id, created_at, updated_at, organization_id, company_id, parent_id, code, name_i18n, applies_to_mode, sort_order, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,true)")
+        .bind(id).bind(now).bind(oid).bind(cid).bind(parent).bind(code).bind(json!({"ru": ru, "az": az, "en": en})).bind(mode).bind(sort).execute(&mut **tx).await?;
+    Ok(id)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ensure_attr(
+    tx: &mut Transaction<'_, Postgres>,
+    oid: Uuid,
+    cid: Uuid,
+    code: &str,
+    ru: &str,
+    az: &str,
+    en: &str,
+    dt: &str,
+    unit: &str,
+    opts: Value,
+    rules: Value,
+    is_axis: bool,
+    is_batch: bool,
+    sort: i32,
+) -> anyhow::Result<Uuid> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_attribute_definitions WHERE company_id=$1 AND code=$2",
+    )
+    .bind(cid)
+    .bind(code)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        return Ok(id);
+    }
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query("INSERT INTO mise_attribute_definitions (id, created_at, updated_at, organization_id, company_id, code, name_i18n, data_type, unit_label, options, validation_rules, is_variant_axis, is_batch_level, sort_order, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,true)")
+        .bind(id).bind(now).bind(oid).bind(cid).bind(code).bind(json!({"ru": ru, "az": az, "en": en})).bind(dt).bind(unit).bind(opts).bind(rules).bind(is_axis).bind(is_batch).bind(sort).execute(&mut **tx).await?;
+    Ok(id)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ensure_product(
+    tx: &mut Transaction<'_, Postgres>,
+    oid: Uuid,
+    cid: Uuid,
+    sku: &str,
+    name: &str,
+    ptype: &str,
+    cat: Option<Uuid>,
+    brand: Option<Uuid>,
+    uom: Uuid,
+    buy: &str,
+    sell: &str,
+    min_p: &str,
+    min_s: &str,
+    track_exp: bool,
+    barcode: &str,
+) -> anyhow::Result<(Uuid, Uuid)> {
+    let pid = if let Some(id) =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM mise_products WHERE company_id=$1 AND sku=$2")
+            .bind(cid)
+            .bind(sku)
+            .fetch_optional(&mut **tx)
+            .await?
+    {
+        id
+    } else {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let track = ptype != "service";
+        sqlx::query(
+            "INSERT INTO mise_products (id, created_at, updated_at, organization_id, company_id, name, name_i18n, sku, product_type, category_id, brand_id, base_uom_id, purchase_price, retail_price, min_price, track_inventory, track_batches, track_expiry, min_stock_qty, description, extension_metadata, is_archived, is_active)
+             VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16,$17,'','{}'::jsonb,false,true)",
+        ).bind(id).bind(now).bind(oid).bind(cid).bind(name).bind(json!({"ru": name, "az": name, "en": name}))
+         .bind(sku).bind(ptype).bind(cat).bind(brand).bind(uom)
+         .bind(buy.parse::<Decimal>()?).bind(sell.parse::<Decimal>()?).bind(min_p.parse::<Decimal>()?)
+         .bind(track).bind(track_exp).bind(min_s.parse::<Decimal>()?).execute(&mut **tx).await?;
+        id
+    };
+    let vid = if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_product_variants WHERE company_id=$1 AND sku=$2",
+    )
+    .bind(cid)
+    .bind(sku)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        id
+    } else {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query("INSERT INTO mise_product_variants (id, created_at, updated_at, organization_id, company_id, product_id, name, sku, is_default, is_archived, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,true,false,true)")
+            .bind(id).bind(now).bind(oid).bind(cid).bind(pid).bind(name).bind(sku).execute(&mut **tx).await?;
+        id
+    };
+    if !barcode.is_empty() {
+        let bc_type = if barcode.len() == 13 && barcode.chars().all(|c| c.is_ascii_digit()) {
+            "ean13"
+        } else {
+            "internal"
+        };
+        sqlx::query("INSERT INTO mise_barcodes (id, created_at, updated_at, organization_id, company_id, product_id, variant_id, code, barcode_type, is_primary, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,true,true) ON CONFLICT (company_id, code) DO NOTHING")
+            .bind(Uuid::new_v4()).bind(Utc::now()).bind(oid).bind(cid).bind(pid).bind(vid).bind(barcode).bind(bc_type).execute(&mut **tx).await?;
+    }
+    Ok((pid, vid))
+}
+
+async fn ensure_variant(
+    tx: &mut Transaction<'_, Postgres>,
+    oid: Uuid,
+    cid: Uuid,
+    pid: Uuid,
+    sku: &str,
+    name: &str,
+    buy: Option<&str>,
+    sell: Option<&str>,
+    barcode: &str,
+) -> anyhow::Result<Uuid> {
+    let vid = if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_product_variants WHERE company_id=$1 AND sku=$2",
+    )
+    .bind(cid)
+    .bind(sku)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        id
+    } else {
+        let id = Uuid::new_v4();
+        let bp = buy.map(|s| s.parse::<Decimal>()).transpose()?;
+        let sp = sell.map(|s| s.parse::<Decimal>()).transpose()?;
+        sqlx::query("INSERT INTO mise_product_variants (id, created_at, updated_at, organization_id, company_id, product_id, name, sku, purchase_price, retail_price, is_default, is_archived, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,false,false,true)")
+            .bind(id).bind(Utc::now()).bind(oid).bind(cid).bind(pid).bind(name).bind(sku).bind(bp).bind(sp).execute(&mut **tx).await?;
+        id
+    };
+    if !barcode.is_empty() {
+        sqlx::query("INSERT INTO mise_barcodes (id, created_at, updated_at, organization_id, company_id, product_id, variant_id, code, barcode_type, is_primary, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,'ean13',true,true) ON CONFLICT (company_id, code) DO NOTHING")
+            .bind(Uuid::new_v4()).bind(Utc::now()).bind(oid).bind(cid).bind(pid).bind(vid).bind(barcode).execute(&mut **tx).await?;
+    }
+    Ok(vid)
+}
+
+async fn ensure_supplier(
+    tx: &mut Transaction<'_, Postgres>,
+    oid: Uuid,
+    cid: Uuid,
+    code: &str,
+    name: &str,
+    phone: &str,
+    email: &str,
+    contact: &str,
+    terms: i16,
+) -> anyhow::Result<Uuid> {
+    let sid = if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_suppliers WHERE company_id=$1 AND code=$2",
+    )
+    .bind(cid)
+    .bind(code)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        id
+    } else {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query("INSERT INTO mise_suppliers (id, created_at, updated_at, organization_id, company_id, code, name, legal_name, tax_id, phone, email, address, payment_terms_days, notes, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,'',$8,$9,'Bakı, Azərbaycan',$10,'',true)")
+            .bind(id).bind(now).bind(oid).bind(cid).bind(code).bind(name).bind(format!("{name} MMC")).bind(phone).bind(email).bind(terms).execute(&mut **tx).await?;
+        id
+    };
+    let has_c: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mise_supplier_contacts WHERE supplier_id=$1 AND full_name=$2)",
+    )
+    .bind(sid)
+    .bind(contact)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !has_c {
+        sqlx::query("INSERT INTO mise_supplier_contacts (id, created_at, updated_at, organization_id, company_id, supplier_id, full_name, role_title, phone, email, is_primary) VALUES ($1,$2,$2,$3,$4,$5,$6,'Sales Manager',$7,$8,true)")
+            .bind(Uuid::new_v4()).bind(Utc::now()).bind(oid).bind(cid).bind(sid).bind(contact).bind(phone).bind(email).execute(&mut **tx).await?;
+    }
+    Ok(sid)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn post_demo_po_grn(
+    tx: &mut Transaction<'_, Postgres>,
+    oid: Uuid,
+    cid: Uuid,
+    bid: Uuid,
+    wh_id: Uuid,
+    sup_id: Uuid,
+    actor_id: Option<Uuid>,
+    po_num: &str,
+    grn_num: &str,
+    received_at: chrono::DateTime<Utc>,
+    items: Vec<(Uuid, Uuid, &str, &str, &str, &str, Option<NaiveDate>)>, // (pid, vid, ord_qty, rec_qty, cost, lot, exp)
+) -> anyhow::Result<()> {
+    let po_id = if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_purchase_orders WHERE company_id=$1 AND number=$2",
+    )
+    .bind(cid)
+    .bind(po_num)
+    .fetch_optional(&mut **tx)
+    .await?
+    {
+        id
+    } else {
+        let id = Uuid::new_v4();
+        let mut sub = ZERO;
+        sqlx::query("INSERT INTO mise_purchase_orders (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, supplier_id, number, status, currency, expected_date, subtotal_amount, notes, ordered_at, created_by_id) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,'ordered','AZN',$9,0,'',$2,$10)")
+            .bind(id).bind(received_at).bind(oid).bind(cid).bind(bid).bind(wh_id).bind(sup_id).bind(po_num).bind(received_at.date_naive() + Duration::days(3)).bind(actor_id).execute(&mut **tx).await?;
+        for (pid, vid, oq, _, cost, _, _) in &items {
+            let oq_d = q4(oq.parse()?);
+            let c_d = q4(cost.parse()?);
+            let lt = q4(oq_d * c_d);
+            let uom_id: Uuid =
+                sqlx::query_scalar("SELECT base_uom_id FROM mise_products WHERE id=$1")
+                    .bind(pid)
+                    .fetch_one(&mut **tx)
+                    .await?;
+            sqlx::query("INSERT INTO mise_purchase_order_lines (id, created_at, updated_at, purchase_order_id, product_id, variant_id, uom_id, ordered_qty, received_qty, unit_price, line_total) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,0,$8,$9)")
+                .bind(Uuid::new_v4()).bind(received_at).bind(id).bind(pid).bind(vid).bind(uom_id).bind(oq_d).bind(c_d).bind(lt).execute(&mut **tx).await?;
+            sub = q4(sub + lt);
+        }
+        sqlx::query("UPDATE mise_purchase_orders SET subtotal_amount=$1 WHERE id=$2")
+            .bind(sub)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        id
+    };
+    let exists_grn: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM mise_goods_receipts WHERE company_id=$1 AND number=$2")
+            .bind(cid)
+            .bind(grn_num)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if exists_grn.is_some() {
+        return Ok(());
+    }
+
+    let loc_id = get_default_location_tx(tx, wh_id, "main").await?;
+    let loc = load_location_ctx_tx(tx, loc_id).await?;
+    let grn_id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query("INSERT INTO mise_goods_receipts (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, supplier_id, purchase_order_id, number, status, idempotency_key, total_amount, received_at, posted_at, notes, created_by_id, posted_by_id) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,'posted',$11,0,$12,$2,'',$13,$13)")
+        .bind(grn_id).bind(now).bind(oid).bind(cid).bind(bid).bind(wh_id).bind(loc_id).bind(sup_id).bind(po_id).bind(grn_num).bind(format!("seed:{grn_num}")).bind(received_at).bind(actor_id).execute(&mut **tx).await?;
+
+    let mut total = ZERO;
+    let mut partial = false;
+    for (pid, vid, oq, rq, cost, lot, exp) in items {
+        let oq_d = q4(oq.parse()?);
+        let rq_d = q4(rq.parse()?);
+        let c_d = q4(cost.parse()?);
+        if rq_d < oq_d {
+            partial = true;
+        }
+        let lt = q4(rq_d * c_d);
+        let glid = Uuid::new_v4();
+        let pol_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM mise_purchase_order_lines WHERE purchase_order_id=$1 AND variant_id=$2 LIMIT 1").bind(po_id).bind(vid).fetch_optional(&mut **tx).await?;
+        let (_, batch_id, _, _) = receive_stock_tx(
+            tx,
+            &loc,
+            pid,
+            vid,
+            rq_d,
+            c_d,
+            "receipt",
+            lot,
+            exp,
+            Some(received_at),
+            Some(sup_id),
+            "goods_receipt",
+            &grn_id.to_string(),
+            grn_num,
+            &format!("grn:{grn_id}:{glid}"),
+            &format!("Seed {grn_num}"),
+            actor_id,
+        )
+        .await?;
+        sqlx::query("INSERT INTO mise_goods_receipt_lines (id, created_at, updated_at, goods_receipt_id, purchase_order_line_id, product_id, variant_id, qty, unit_cost, line_total, batch_number, expiry_date, stock_batch_id) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
+            .bind(glid).bind(now).bind(grn_id).bind(pol_id).bind(pid).bind(vid).bind(rq_d).bind(c_d).bind(lt).bind(lot).bind(exp).bind(batch_id).execute(&mut **tx).await?;
+        if let Some(pid_l) = pol_id {
+            sqlx::query("UPDATE mise_purchase_order_lines SET received_qty=$1 WHERE id=$2")
+                .bind(rq_d)
+                .bind(pid_l)
+                .execute(&mut **tx)
+                .await?;
+        }
+        total = q4(total + lt);
+    }
+    sqlx::query("UPDATE mise_goods_receipts SET total_amount=$1 WHERE id=$2")
+        .bind(total)
+        .bind(grn_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE mise_purchase_orders SET status=$1 WHERE id=$2")
+        .bind(if partial {
+            "partially_received"
+        } else {
+            "received"
+        })
+        .bind(po_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn seed_catalog(pool: &PgPool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let Some((c_ret, o_mise)): Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT id, organization_id FROM mise_companies WHERE code='MISE-RET'")
+            .fetch_optional(&mut *tx)
+            .await?
+    else {
+        println!("Run seed-demo before seed-catalog.");
+        return Ok(());
+    };
+    let (c_hosp, _): (Uuid, Uuid) =
+        sqlx::query_as("SELECT id, organization_id FROM mise_companies WHERE code='MISE-HOSP'")
+            .fetch_one(&mut *tx)
+            .await?;
+    let (c_srv, _): (Uuid, Uuid) =
+        sqlx::query_as("SELECT id, organization_id FROM mise_companies WHERE code='MISE-SRV'")
+            .fetch_one(&mut *tx)
+            .await?;
+    let (c_casp, o_casp): (Uuid, Uuid) =
+        sqlx::query_as("SELECT id, organization_id FROM mise_companies WHERE code='CASP-AUTO'")
+            .fetch_one(&mut *tx)
+            .await?;
+
+    let owner_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM mise_users WHERE email='owner@mise.az'")
+            .fetch_optional(&mut *tx)
+            .await?;
+    let other_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM mise_users WHERE email='other@caspian.az'")
+            .fetch_optional(&mut *tx)
+            .await?;
+
+    let b_ret_main: Uuid =
+        sqlx::query_scalar("SELECT id FROM mise_branches WHERE company_id=$1 AND code='RET-MAIN'")
+            .bind(c_ret)
+            .fetch_one(&mut *tx)
+            .await?;
+    let b_ret_tire: Uuid =
+        sqlx::query_scalar("SELECT id FROM mise_branches WHERE company_id=$1 AND code='RET-TIRE'")
+            .bind(c_ret)
+            .fetch_one(&mut *tx)
+            .await?;
+    let b_cafe: Uuid =
+        sqlx::query_scalar("SELECT id FROM mise_branches WHERE company_id=$1 AND code='HOSP-CAFE'")
+            .bind(c_hosp)
+            .fetch_one(&mut *tx)
+            .await?;
+    let b_srv: Uuid =
+        sqlx::query_scalar("SELECT id FROM mise_branches WHERE company_id=$1 AND code='SRV-MAIN'")
+            .bind(c_srv)
+            .fetch_one(&mut *tx)
+            .await?;
+    let b_casp: Uuid =
+        sqlx::query_scalar("SELECT id FROM mise_branches WHERE company_id=$1 AND code='CASP-01'")
+            .bind(c_casp)
+            .fetch_one(&mut *tx)
+            .await?;
+
+    let wh_ret_1 = get_or_create_wh(
+        &mut tx,
+        o_mise,
+        c_ret,
+        b_ret_main,
+        "WH-RET-1",
+        "Основной склад магазина",
+        true,
+    )
+    .await?;
+    let wh_ret_2 = get_or_create_wh(
+        &mut tx,
+        o_mise,
+        c_ret,
+        b_ret_main,
+        "WH-RET-2",
+        "Резервный склад Баку",
+        false,
+    )
+    .await?;
+    let wh_tire = get_or_create_wh(
+        &mut tx,
+        o_mise,
+        c_ret,
+        b_ret_tire,
+        "WH-TIRE-1",
+        "Склад шин",
+        true,
+    )
+    .await?;
+    let wh_cafe = get_or_create_wh(
+        &mut tx,
+        o_mise,
+        c_hosp,
+        b_cafe,
+        "WH-CAFE-1",
+        "Склад кухни и бара",
+        true,
+    )
+    .await?;
+    let wh_srv = get_or_create_wh(
+        &mut tx,
+        o_mise,
+        c_srv,
+        b_srv,
+        "WH-SRV-1",
+        "Склад запчастей сервиса",
+        true,
+    )
+    .await?;
+    let wh_casp = get_or_create_wh(
+        &mut tx,
+        o_casp,
+        c_casp,
+        b_casp,
+        "WH-CASP-1",
+        "Склад автозапчастей",
+        true,
+    )
+    .await?;
+    for w in [wh_ret_1, wh_ret_2, wh_tire, wh_cafe, wh_srv, wh_casp] {
+        ensure_warehouse_locations_tx(&mut tx, w).await?;
+    }
+
+    // UoM, brands, categories, attributes
+    let u_pcs = ensure_uom(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "pcs",
+        "Штука",
+        "Ədəd",
+        "Piece",
+        "шт",
+        0,
+    )
+    .await?;
+    let u_set = ensure_uom(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "set",
+        "Комплект",
+        "Dəst",
+        "Set",
+        "компл",
+        0,
+    )
+    .await?;
+    let u_box = ensure_uom(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "box",
+        "Коробка",
+        "Qutu",
+        "Box",
+        "кор",
+        0,
+    )
+    .await?;
+    let u_kg = ensure_uom(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "kg",
+        "Килограмм",
+        "Kiloqram",
+        "Kilogram",
+        "кг",
+        3,
+    )
+    .await?;
+    let u_g = ensure_uom(&mut tx, o_mise, c_ret, "g", "Грамм", "Qram", "Gram", "г", 0).await?;
+    let u_srv = ensure_uom(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "srv",
+        "Услуга",
+        "Xidmət",
+        "Service",
+        "усл",
+        0,
+    )
+    .await?;
+    let _ = ensure_uom(&mut tx, o_mise, c_ret, "l", "Литр", "Litr", "Liter", "л", 3).await?;
+
+    sqlx::query("INSERT INTO mise_uom_conversions (id, created_at, updated_at, organization_id, company_id, from_uom_id, to_uom_id, factor, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,12.000000,true) ON CONFLICT (company_id, from_uom_id, to_uom_id) DO NOTHING")
+        .bind(Uuid::new_v4()).bind(Utc::now()).bind(o_mise).bind(c_ret).bind(u_box).bind(u_pcs).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO mise_uom_conversions (id, created_at, updated_at, organization_id, company_id, from_uom_id, to_uom_id, factor, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,1000.000000,true) ON CONFLICT (company_id, from_uom_id, to_uom_id) DO NOTHING")
+        .bind(Uuid::new_v4()).bind(Utc::now()).bind(o_mise).bind(c_ret).bind(u_kg).bind(u_g).execute(&mut *tx).await?;
+
+    let br_nord = ensure_brand(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "nordline",
+        "Nordline",
+        "Повседневная одежда и обувь",
+    )
+    .await?;
+    let br_kura = ensure_brand(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "kura-tech",
+        "KuraTech",
+        "Аудио и мобильные аксессуары",
+    )
+    .await?;
+    let br_absh = ensure_brand(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "absheron-tire",
+        "Absheron Tire",
+        "Летние и зимние автошины",
+    )
+    .await?;
+    let br_azfd = ensure_brand(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "baku-fresh",
+        "Baku Fresh",
+        "Продукты и напитки",
+    )
+    .await?;
+    let br_mise = ensure_brand(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "mise-essentials",
+        "Mise Essentials",
+        "Собственная линейка",
+    )
+    .await?;
+
+    let cat_apparel = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "apparel",
+        "Одежда и обувь",
+        "Geyim və ayaqqabı",
+        "Apparel",
+        "retail",
+        None,
+        10,
+    )
+    .await?;
+    let cat_tshirts = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "tshirts",
+        "Футболки и трикотаж",
+        "Köynəklər",
+        "T-Shirts",
+        "retail",
+        Some(cat_apparel),
+        11,
+    )
+    .await?;
+    let cat_outer = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "outerwear",
+        "Верхняя одежда",
+        "Üst geyim",
+        "Outerwear",
+        "retail",
+        Some(cat_apparel),
+        12,
+    )
+    .await?;
+    let cat_shoes = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "footwear",
+        "Обувь",
+        "Ayaqqabı",
+        "Footwear",
+        "retail",
+        Some(cat_apparel),
+        13,
+    )
+    .await?;
+    let cat_elec = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "electronics",
+        "Электроника",
+        "Elektronika",
+        "Electronics",
+        "retail",
+        None,
+        20,
+    )
+    .await?;
+    let cat_audio = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "audio",
+        "Аудио и наушники",
+        "Audio və qulaqlıqlar",
+        "Audio",
+        "retail",
+        Some(cat_elec),
+        21,
+    )
+    .await?;
+    let cat_acc = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "accessories",
+        "Аксессуары",
+        "Aksesuarlar",
+        "Accessories",
+        "retail",
+        Some(cat_elec),
+        22,
+    )
+    .await?;
+    let cat_tires = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "tires",
+        "Шины",
+        "Təkərlər",
+        "Tires",
+        "hybrid",
+        None,
+        30,
+    )
+    .await?;
+    let cat_tires_s = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "summer-tires",
+        "Летние шины",
+        "Yay təkərləri",
+        "Summer Tires",
+        "hybrid",
+        Some(cat_tires),
+        31,
+    )
+    .await?;
+    let cat_tires_w = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "winter-tires",
+        "Зимние шины",
+        "Qış təkərləri",
+        "Winter Tires",
+        "hybrid",
+        Some(cat_tires),
+        32,
+    )
+    .await?;
+    let cat_grc = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "grocery",
+        "Продукты",
+        "Ərzaq",
+        "Grocery",
+        "retail",
+        None,
+        40,
+    )
+    .await?;
+    let cat_srv = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "tire-services",
+        "Услуги и шиномонтаж",
+        "Xidmətlər və montaj",
+        "Services",
+        "services",
+        None,
+        50,
+    )
+    .await?;
+
+    let _ = ensure_attr(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "size",
+        "Размер",
+        "Ölçü",
+        "Size",
+        "select",
+        "",
+        json!([{"value":"S"},{"value":"M"},{"value":"L"},{"value":"XL"}]),
+        json!({}),
+        true,
+        false,
+        10,
+    )
+    .await?;
+    let _ = ensure_attr(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "color",
+        "Цвет",
+        "Rəng",
+        "Color",
+        "text",
+        "",
+        json!([]),
+        json!({}),
+        true,
+        false,
+        20,
+    )
+    .await?;
+    let _ = ensure_attr(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "tire_width",
+        "Ширина шины",
+        "Təkər eni",
+        "Tire Width",
+        "number",
+        "мм",
+        json!([]),
+        json!({"min":125,"max":355}),
+        false,
+        false,
+        60,
+    )
+    .await?;
+    let _ = ensure_attr(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "tire_season",
+        "Сезонность",
+        "Mövsüm",
+        "Seasonality",
+        "select",
+        "",
+        json!([{"value":"summer"},{"value":"winter"},{"value":"all_season"}]),
+        json!({}),
+        false,
+        false,
+        90,
+    )
+    .await?;
+
+    // 34 Retail Products
+    let (p_tsh, _) = ensure_product(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "APP-TSH-001",
+        "Футболка базовая Nordline",
+        "goods",
+        Some(cat_tshirts),
+        Some(br_nord),
+        u_pcs,
+        "14.00",
+        "25.00",
+        "20.00",
+        "8",
+        false,
+        "4601000000011",
+    )
+    .await?;
+    let v_ts_s = ensure_variant(
+        &mut tx,
+        o_mise,
+        c_ret,
+        p_tsh,
+        "APP-TSH-001-S",
+        "Футболка Nordline / S / Белый",
+        None,
+        None,
+        "4601000000110",
+    )
+    .await?;
+    let v_ts_m = ensure_variant(
+        &mut tx,
+        o_mise,
+        c_ret,
+        p_tsh,
+        "APP-TSH-001-M",
+        "Футболка Nordline / M / Чёрный",
+        None,
+        None,
+        "4601000000127",
+    )
+    .await?;
+    let v_ts_l = ensure_variant(
+        &mut tx,
+        o_mise,
+        c_ret,
+        p_tsh,
+        "APP-TSH-001-L",
+        "Футболка Nordline / L / Хаки",
+        None,
+        None,
+        "4601000000134",
+    )
+    .await?;
+    let mut app_pv = Vec::new();
+    for (sku, name, buy, sell, minp, mins, cat, bc) in [
+        (
+            "APP-TSH-002",
+            "Футболка Oversize Графит",
+            "17.00",
+            "32.00",
+            "26.00",
+            "6",
+            cat_tshirts,
+            "4601000000028",
+        ),
+        (
+            "APP-POL-003",
+            "Поло пике Синее",
+            "22.00",
+            "42.00",
+            "34.00",
+            "5",
+            cat_tshirts,
+            "4601000000035",
+        ),
+        (
+            "APP-HOD-004",
+            "Худи флис Nordline",
+            "34.00",
+            "69.00",
+            "55.00",
+            "5",
+            cat_outer,
+            "4601000000042",
+        ),
+        (
+            "APP-JCK-005",
+            "Куртка ветровка Caspian",
+            "48.00",
+            "95.00",
+            "78.00",
+            "4",
+            cat_outer,
+            "4601000000059",
+        ),
+        (
+            "APP-JNS-006",
+            "Джинсы Straight Индиго",
+            "38.00",
+            "74.00",
+            "60.00",
+            "5",
+            cat_apparel,
+            "4601000000066",
+        ),
+        (
+            "APP-SHR-007",
+            "Рубашка оксфорд Белая",
+            "29.00",
+            "54.00",
+            "44.00",
+            "4",
+            cat_apparel,
+            "4601000000073",
+        ),
+        (
+            "APP-SNK-008",
+            "Кроссовки City Walk",
+            "52.00",
+            "99.00",
+            "82.00",
+            "6",
+            cat_shoes,
+            "4601000000080",
+        ),
+        (
+            "APP-SNK-009",
+            "Кеды Canvas Белые",
+            "31.00",
+            "62.00",
+            "49.00",
+            "6",
+            cat_shoes,
+            "4601000000097",
+        ),
+        (
+            "APP-BEL-010",
+            "Ремень кожаный Классик",
+            "16.00",
+            "35.00",
+            "28.00",
+            "8",
+            cat_apparel,
+            "4601000000103",
+        ),
+    ] {
+        app_pv.push(
+            ensure_product(
+                &mut tx,
+                o_mise,
+                c_ret,
+                sku,
+                name,
+                "goods",
+                Some(cat),
+                Some(br_nord),
+                u_pcs,
+                buy,
+                sell,
+                minp,
+                mins,
+                false,
+                bc,
+            )
+            .await?,
+        );
+    }
+
+    let (p_hp, _) = ensure_product(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "ELC-HDP-001",
+        "Наушники беспроводные Kura Air",
+        "goods",
+        Some(cat_audio),
+        Some(br_kura),
+        u_pcs,
+        "100.00",
+        "165.00",
+        "140.00",
+        "6",
+        false,
+        "4602000000018",
+    )
+    .await?;
+    let v_hp_blk = ensure_variant(
+        &mut tx,
+        o_mise,
+        c_ret,
+        p_hp,
+        "ELC-HDP-001-BLK",
+        "Kura Air / Чёрный",
+        None,
+        None,
+        "4602000000117",
+    )
+    .await?;
+    let v_hp_slv = ensure_variant(
+        &mut tx,
+        o_mise,
+        c_ret,
+        p_hp,
+        "ELC-HDP-001-SLV",
+        "Kura Air / Серебристый",
+        None,
+        None,
+        "4602000000124",
+    )
+    .await?;
+    let (p_tab, _) = ensure_product(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "ELC-TAB-002",
+        "Планшет Kura Tab 11",
+        "goods",
+        Some(cat_elec),
+        Some(br_kura),
+        u_pcs,
+        "290.00",
+        "429.00",
+        "380.00",
+        "4",
+        false,
+        "4602000000025",
+    )
+    .await?;
+    let v_tab_128 = ensure_variant(
+        &mut tx,
+        o_mise,
+        c_ret,
+        p_tab,
+        "ELC-TAB-002-128",
+        "Kura Tab 11 / 128GB",
+        None,
+        None,
+        "4602000000216",
+    )
+    .await?;
+    let v_tab_256 = ensure_variant(
+        &mut tx,
+        o_mise,
+        c_ret,
+        p_tab,
+        "ELC-TAB-002-256",
+        "Kura Tab 11 / 256GB",
+        Some("340.00"),
+        Some("499.00"),
+        "4602000000223",
+    )
+    .await?;
+    let mut elec_pv = Vec::new();
+    for (sku, name, buy, sell, minp, mins, cat, bc) in [
+        (
+            "ELC-SPK-003",
+            "Колонка портативная Pulse Mini",
+            "45.00",
+            "79.00",
+            "65.00",
+            "5",
+            cat_audio,
+            "4602000000032",
+        ),
+        (
+            "ELC-CHG-004",
+            "Адаптер питания GaN 65W",
+            "21.00",
+            "39.00",
+            "32.00",
+            "10",
+            cat_acc,
+            "4602000000049",
+        ),
+        (
+            "ELC-CBL-005",
+            "Кабель USB-C 2м (оплётка)",
+            "5.50",
+            "12.00",
+            "9.00",
+            "20",
+            cat_acc,
+            "4602000000056",
+        ),
+        (
+            "ELC-PBK-006",
+            "Пауэрбанк 20000 мАч PD",
+            "32.00",
+            "58.00",
+            "48.00",
+            "6",
+            cat_acc,
+            "4602000000063",
+        ),
+        (
+            "ELC-MSE-007",
+            "Мышь беспроводная Ergo S",
+            "19.00",
+            "36.00",
+            "29.00",
+            "8",
+            cat_acc,
+            "4602000000070",
+        ),
+        (
+            "ELC-KBD-008",
+            "Клавиатура механическая TKL",
+            "62.00",
+            "109.00",
+            "90.00",
+            "4",
+            cat_acc,
+            "4602000000087",
+        ),
+        (
+            "ELC-HUB-009",
+            "USB-C хаб 7-в-1 HDMI",
+            "26.00",
+            "49.00",
+            "40.00",
+            "6",
+            cat_acc,
+            "4602000000094",
+        ),
+        (
+            "ELC-WTC-010",
+            "Смарт-часы Fit Band 4",
+            "41.00",
+            "75.00",
+            "62.00",
+            "5",
+            cat_elec,
+            "4602000000100",
+        ),
+    ] {
+        elec_pv.push(
+            ensure_product(
+                &mut tx,
+                o_mise,
+                c_ret,
+                sku,
+                name,
+                "goods",
+                Some(cat),
+                Some(br_kura),
+                u_pcs,
+                buy,
+                sell,
+                minp,
+                mins,
+                false,
+                bc,
+            )
+            .await?,
+        );
+    }
+
+    let mut tire_pv = Vec::new();
+    for (sku, name, buy, sell, minp, mins, cat, bc) in [
+        (
+            "TIR-20555R16-S",
+            "Шина 205/55 R16 Absheron Touring",
+            "92.00",
+            "135.00",
+            "120.00",
+            "8",
+            cat_tires_s,
+            "4603000000015",
+        ),
+        (
+            "TIR-22545R17-S",
+            "Шина 225/45 R17 Sport Plus",
+            "118.00",
+            "169.00",
+            "150.00",
+            "6",
+            cat_tires_s,
+            "4603000000022",
+        ),
+        (
+            "TIR-19565R15-W",
+            "Шина 195/65 R15 Winter Grip",
+            "79.00",
+            "119.00",
+            "105.00",
+            "8",
+            cat_tires_w,
+            "4603000000039",
+        ),
+        (
+            "TIR-21560R16-W",
+            "Шина 215/60 R16 Ice Pro",
+            "105.00",
+            "155.00",
+            "138.00",
+            "6",
+            cat_tires_w,
+            "4603000000046",
+        ),
+        (
+            "TIR-23555R18-A",
+            "Шина 235/55 R18 SUV All-Season",
+            "140.00",
+            "205.00",
+            "185.00",
+            "4",
+            cat_tires,
+            "4603000000053",
+        ),
+        (
+            "TIR-18565R14-S",
+            "Шина 185/65 R14 Eco City",
+            "64.00",
+            "95.00",
+            "84.00",
+            "8",
+            cat_tires_s,
+            "4603000000060",
+        ),
+    ] {
+        tire_pv.push(
+            ensure_product(
+                &mut tx,
+                o_mise,
+                c_ret,
+                sku,
+                name,
+                "goods",
+                Some(cat),
+                Some(br_absh),
+                u_pcs,
+                buy,
+                sell,
+                minp,
+                mins,
+                false,
+                bc,
+            )
+            .await?,
+        );
+    }
+
+    let mut grc_pv = Vec::new();
+    for (sku, name, buy, sell, minp, mins, bc) in [
+        (
+            "GRC-OIL-001",
+            "Масло оливковое Cold Press 500мл",
+            "10.50",
+            "18.00",
+            "15.00",
+            "10",
+            "4604000000012",
+        ),
+        (
+            "GRC-TEA-002",
+            "Чай азербайджанский чёрный 250г",
+            "4.80",
+            "9.50",
+            "8.00",
+            "12",
+            "4604000000029",
+        ),
+        (
+            "GRC-HNY-003",
+            "Мёд горный натуральный 500г",
+            "11.00",
+            "22.00",
+            "18.50",
+            "8",
+            "4604000000036",
+        ),
+        (
+            "GRC-NTR-004",
+            "Вода минеральная Badamlı 1л",
+            "0.60",
+            "1.40",
+            "1.10",
+            "24",
+            "4604000000043",
+        ),
+    ] {
+        grc_pv.push(
+            ensure_product(
+                &mut tx,
+                o_mise,
+                c_ret,
+                sku,
+                name,
+                "goods",
+                Some(cat_grc),
+                Some(br_azfd),
+                u_pcs,
+                buy,
+                sell,
+                minp,
+                mins,
+                true,
+                bc,
+            )
+            .await?,
+        );
+    }
+    ensure_product(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "SRV-MNT-001",
+        "Шиномонтаж и балансировка (1 колесо)",
+        "service",
+        Some(cat_srv),
+        Some(br_mise),
+        u_srv,
+        "0.00",
+        "15.00",
+        "12.00",
+        "0",
+        false,
+        "",
+    )
+    .await?;
+    ensure_product(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "SRV-STR-002",
+        "Сезонное хранение шин (комплект)",
+        "service",
+        Some(cat_srv),
+        Some(br_mise),
+        u_srv,
+        "0.00",
+        "40.00",
+        "35.00",
+        "0",
+        false,
+        "",
+    )
+    .await?;
+    ensure_product(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "BND-WIN-001",
+        "Комплект: 4 шины R16 + монтаж",
+        "bundle",
+        Some(cat_tires),
+        Some(br_absh),
+        u_set,
+        "368.00",
+        "560.00",
+        "510.00",
+        "0",
+        false,
+        "",
+    )
+    .await?;
+
+    // Suppliers
+    let s_tex = ensure_supplier(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "sup-textile",
+        "Baku Textile Co.",
+        "+994 12 400 11 01",
+        "orders@bakutextile.az",
+        "Фарид Алиев",
+        21,
+    )
+    .await?;
+    let s_tech = ensure_supplier(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "sup-kura-dist",
+        "Caspian Tech Distribution",
+        "+994 12 400 22 02",
+        "b2b@caspiantech.az",
+        "Нигяр Исмаилова",
+        30,
+    )
+    .await?;
+    let s_tir = ensure_supplier(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "sup-absh-tire",
+        "Absheron Tire Import",
+        "+994 12 400 33 03",
+        "supply@absherontire.az",
+        "Орхан Мамедов",
+        14,
+    )
+    .await?;
+    let s_food = ensure_supplier(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "sup-fresh-az",
+        "Baku Fresh Agro",
+        "+994 12 400 44 04",
+        "sales@bakufresh.az",
+        "Айсель Керимова",
+        7,
+    )
+    .await?;
+    let _ = ensure_supplier(
+        &mut tx,
+        o_mise,
+        c_ret,
+        "sup-pack-plus",
+        "PackPlus Logistics",
+        "+994 12 400 55 05",
+        "info@packplus.az",
+        "Рустам Гасымов",
+        15,
+    )
+    .await?;
+
+    let base_dt = Utc::now() - Duration::days(20);
+    post_demo_po_grn(
+        &mut tx,
+        o_mise,
+        c_ret,
+        b_ret_main,
+        wh_ret_1,
+        s_tech,
+        owner_id,
+        "PO-RET-001",
+        "GRN-RET-001",
+        base_dt,
+        vec![
+            (p_hp, v_hp_blk, "10", "10", "100.00", "LOT-HP-A", None),
+            (p_hp, v_hp_slv, "8", "8", "105.00", "LOT-HPS-A", None),
+            (p_tab, v_tab_128, "5", "5", "285.00", "LOT-TAB-A", None),
+            (
+                elec_pv[0].0,
+                elec_pv[0].1,
+                "12",
+                "12",
+                "44.00",
+                "LOT-SPK-A",
+                None,
+            ),
+            (
+                elec_pv[1].0,
+                elec_pv[1].1,
+                "25",
+                "25",
+                "20.50",
+                "LOT-CHG-A",
+                None,
+            ),
+            (
+                elec_pv[2].0,
+                elec_pv[2].1,
+                "40",
+                "40",
+                "5.20",
+                "LOT-CBL-A",
+                None,
+            ),
+            (
+                elec_pv[3].0,
+                elec_pv[3].1,
+                "3",
+                "3",
+                "32.00",
+                "LOT-PBK-LOW",
+                None,
+            ),
+            (
+                elec_pv[4].0,
+                elec_pv[4].1,
+                "15",
+                "15",
+                "18.50",
+                "LOT-MSE-A",
+                None,
+            ),
+            (
+                elec_pv[5].0,
+                elec_pv[5].1,
+                "2",
+                "2",
+                "61.00",
+                "LOT-KBD-LOW",
+                None,
+            ),
+        ],
+    )
+    .await?;
+    post_demo_po_grn(
+        &mut tx,
+        o_mise,
+        c_ret,
+        b_ret_main,
+        wh_ret_1,
+        s_tech,
+        owner_id,
+        "PO-RET-002",
+        "GRN-RET-002",
+        base_dt + Duration::days(5),
+        vec![
+            (p_hp, v_hp_blk, "10", "10", "120.00", "LOT-HP-B", None),
+            (p_tab, v_tab_256, "6", "6", "345.00", "LOT-TAB256-B", None),
+        ],
+    )
+    .await?;
+    post_demo_po_grn(
+        &mut tx,
+        o_mise,
+        c_ret,
+        b_ret_main,
+        wh_ret_1,
+        s_tex,
+        owner_id,
+        "PO-RET-003",
+        "GRN-RET-003",
+        base_dt + Duration::days(3),
+        vec![
+            (p_tsh, v_ts_s, "14", "14", "13.50", "LOT-TSS-1", None),
+            (p_tsh, v_ts_m, "18", "18", "14.00", "LOT-TSM-1", None),
+            (p_tsh, v_ts_l, "4", "4", "14.50", "LOT-TSL-LOW", None),
+            (
+                app_pv[3].0,
+                app_pv[3].1,
+                "2",
+                "2",
+                "48.00",
+                "LOT-JCK-LOW",
+                None,
+            ),
+            (
+                app_pv[7].0,
+                app_pv[7].1,
+                "4",
+                "4",
+                "31.00",
+                "LOT-SNK9-LOW",
+                None,
+            ),
+        ],
+    )
+    .await?;
+    post_demo_po_grn(
+        &mut tx,
+        o_mise,
+        c_ret,
+        b_ret_tire,
+        wh_tire,
+        s_tir,
+        owner_id,
+        "PO-TIRE-001",
+        "GRN-TIRE-001",
+        base_dt + Duration::days(7),
+        vec![
+            (
+                tire_pv[0].0,
+                tire_pv[0].1,
+                "20",
+                "12",
+                "92.00",
+                "LOT-T205-1",
+                None,
+            ),
+            (
+                tire_pv[3].0,
+                tire_pv[3].1,
+                "10",
+                "4",
+                "105.00",
+                "LOT-T215-LOW",
+                None,
+            ),
+        ],
+    )
+    .await?;
+    post_demo_po_grn(
+        &mut tx,
+        o_mise,
+        c_ret,
+        b_ret_main,
+        wh_ret_1,
+        s_food,
+        owner_id,
+        "PO-GRC-001",
+        "GRN-GRC-001",
+        base_dt + Duration::days(10),
+        vec![
+            (
+                grc_pv[2].0,
+                grc_pv[2].1,
+                "5",
+                "5",
+                "11.00",
+                "LOT-HNY-LOW",
+                Some(Utc::now().date_naive() + Duration::days(240)),
+            ),
+            (
+                grc_pv[3].0,
+                grc_pv[3].1,
+                "48",
+                "48",
+                "0.58",
+                "LOT-WTR-EXP",
+                Some(Utc::now().date_naive() + Duration::days(120)),
+            ),
+        ],
+    )
+    .await?;
+
+    // Hospitality, Service & Caspian Motors tenants
+    let uh_pcs = ensure_uom(
+        &mut tx,
+        o_mise,
+        c_hosp,
+        "pcs",
+        "Штука",
+        "Ədəd",
+        "Piece",
+        "шт",
+        0,
+    )
+    .await?;
+    let ch_d = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_hosp,
+        "dishes",
+        "Блюда и напитки",
+        "Yeməklər",
+        "Dishes",
+        "restaurant",
+        None,
+        20,
+    )
+    .await?;
+    let _ = ensure_supplier(
+        &mut tx,
+        o_mise,
+        c_hosp,
+        "sup-roast-az",
+        "Caspian Coffee Roasters",
+        "+994 12 500 11 01",
+        "hello@caspianroast.az",
+        "Тимур Гаджиев",
+        10,
+    )
+    .await?;
+    ensure_product(
+        &mut tx,
+        o_mise,
+        c_hosp,
+        "CFE-ESP-001",
+        "Эспрессо",
+        "dish",
+        Some(ch_d),
+        None,
+        uh_pcs,
+        "0.80",
+        "4.00",
+        "3.50",
+        "0",
+        false,
+        "",
+    )
+    .await?;
+    ensure_product(
+        &mut tx,
+        o_mise,
+        c_hosp,
+        "CFE-LAT-002",
+        "Латте классический",
+        "dish",
+        Some(ch_d),
+        None,
+        uh_pcs,
+        "1.60",
+        "6.50",
+        "5.50",
+        "0",
+        false,
+        "",
+    )
+    .await?;
+
+    let us_srv = ensure_uom(
+        &mut tx,
+        o_mise,
+        c_srv,
+        "srv",
+        "Услуга",
+        "Xidmət",
+        "Service",
+        "усл",
+        0,
+    )
+    .await?;
+    let cs_s = ensure_cat(
+        &mut tx,
+        o_mise,
+        c_srv,
+        "diagnostics",
+        "Диагностика",
+        "Diaqnostika",
+        "Diagnostics",
+        "services",
+        None,
+        10,
+    )
+    .await?;
+    let _ = ensure_supplier(
+        &mut tx,
+        o_mise,
+        c_srv,
+        "sup-parts-lab",
+        "MobileParts Baku",
+        "+994 12 600 11 01",
+        "parts@mobileparts.az",
+        "Кямран Велиев",
+        14,
+    )
+    .await?;
+    ensure_product(
+        &mut tx,
+        o_mise,
+        c_srv,
+        "SRV-DGN-001",
+        "Диагностика смартфона",
+        "service",
+        Some(cs_s),
+        None,
+        us_srv,
+        "0.00",
+        "20.00",
+        "15.00",
+        "0",
+        false,
+        "",
+    )
+    .await?;
+
+    let uc_pcs = ensure_uom(
+        &mut tx,
+        o_casp,
+        c_casp,
+        "pcs",
+        "Штука",
+        "Ədəd",
+        "Piece",
+        "шт",
+        0,
+    )
+    .await?;
+    let cc_a = ensure_cat(
+        &mut tx,
+        o_casp,
+        c_casp,
+        "auto-parts",
+        "Автозапчасти",
+        "Avto ehtiyat hissələri",
+        "Auto Parts",
+        "retail",
+        None,
+        10,
+    )
+    .await?;
+    let s_casp = ensure_supplier(
+        &mut tx,
+        o_casp,
+        c_casp,
+        "sup-casp-oem",
+        "Ganja OEM Auto Supply",
+        "+994 22 250 11 01",
+        "oem@caspianauto.az",
+        "Самир Набиев",
+        20,
+    )
+    .await?;
+    let (p_oil, v_oil) = ensure_product(
+        &mut tx,
+        o_casp,
+        c_casp,
+        "CASP-OIL-001",
+        "Фильтр масляный OEM-1142",
+        "goods",
+        Some(cc_a),
+        None,
+        uc_pcs,
+        "9.00",
+        "19.00",
+        "16.00",
+        "10",
+        false,
+        "",
+    )
+    .await?;
+    let (p_brk, v_brk) = ensure_product(
+        &mut tx,
+        o_casp,
+        c_casp,
+        "CASP-BRK-002",
+        "Колодки тормозные передние",
+        "goods",
+        Some(cc_a),
+        None,
+        uc_pcs,
+        "34.00",
+        "68.00",
+        "58.00",
+        "6",
+        false,
+        "",
+    )
+    .await?;
+    post_demo_po_grn(
+        &mut tx,
+        o_casp,
+        c_casp,
+        b_casp,
+        wh_casp,
+        s_casp,
+        other_id,
+        "PO-CASP-001",
+        "GRN-CASP-001",
+        base_dt + Duration::days(9),
+        vec![
+            (p_oil, v_oil, "20", "20", "9.00", "LOT-COIL-1", None),
+            (p_brk, v_brk, "8", "8", "34.00", "LOT-CBRK-1", None),
+        ],
+    )
+    .await?;
+
+    tx.commit().await?;
+    let p_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_products")
+        .fetch_one(pool)
+        .await?;
+    let b_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_stock_balances")
+        .fetch_one(pool)
+        .await?;
+    let s_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_suppliers")
+        .fetch_one(pool)
+        .await?;
+    println!(
+        "Mise catalog seed complete (Rust): products={p_cnt}, balances={b_cnt}, suppliers={s_cnt}"
+    );
+    Ok(())
+}
+
+async fn verify(pool: &PgPool) -> anyhow::Result<()> {
+    let tables = [
+        "mise_users",
+        "mise_organizations",
+        "mise_companies",
+        "mise_branches",
+        "mise_warehouses",
+        "mise_products",
+        "mise_product_variants",
+        "mise_stock_batches",
+        "mise_stock_balances",
+        "mise_stock_movements",
+        "mise_suppliers",
+        "mise_goods_receipts",
+    ];
+    for t in tables {
+        let sql = format!("SELECT COUNT(*) FROM {t}");
+        let cnt: i64 = sqlx::query_scalar(&sql).fetch_one(pool).await?;
+        println!("count {t}: {cnt}");
+    }
+
+    let neg_bal: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_stock_balances WHERE on_hand_qty < 0 OR reserved_qty < 0 OR reserved_qty > on_hand_qty OR total_value < 0").fetch_one(pool).await?;
+    if neg_bal > 0 {
+        bail!("INVARIANT VIOLATION: {neg_bal} invalid balance rows");
+    }
+
+    let bad_batches: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_stock_batches WHERE remaining_qty < 0 OR remaining_qty > initial_qty OR unit_cost < 0").fetch_one(pool).await?;
+    if bad_batches > 0 {
+        bail!("INVARIANT VIOLATION: {bad_batches} invalid batch rows");
+    }
+
+    let drift: i64 = sqlx::query_scalar(
+        "WITH ledger AS (
+            SELECT location_id, variant_id,
+                   SUM(CASE WHEN direction='in' THEN qty ELSE -qty END) AS net_qty
+            FROM mise_stock_movements GROUP BY location_id, variant_id
+         )
+         SELECT COUNT(*) FROM ledger l
+         LEFT JOIN mise_stock_balances b ON b.location_id = l.location_id AND b.variant_id = l.variant_id
+         WHERE COALESCE(b.on_hand_qty, 0) <> l.net_qty",
+    ).fetch_one(pool).await?;
+    if drift > 0 {
+        bail!("INVARIANT VIOLATION: {drift} balances drift from StockMovement ledger");
+    }
+
+    println!("VERIFY OK: balances match immutable StockMovement ledger, zero negative stock, FIFO batch bounds clean.");
+    Ok(())
+}
+
+async fn bench_seed(pool: &PgPool, count: usize, company_code: &str) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let (cid, oid): (Uuid, Uuid) =
+        sqlx::query_as("SELECT id, organization_id FROM mise_companies WHERE code=$1")
+            .bind(company_code)
+            .fetch_one(&mut *tx)
+            .await?;
+    let uom_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM mise_uoms WHERE company_id=$1 ORDER BY code LIMIT 1")
+            .bind(cid)
+            .fetch_one(&mut *tx)
+            .await?;
+    let (wh_id, br_id): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT id, branch_id FROM mise_warehouses WHERE company_id=$1 AND is_default=true LIMIT 1",
+    )
+    .bind(cid)
+    .fetch_one(&mut *tx)
+    .await?;
+    let loc_id = get_default_location_tx(&mut tx, wh_id, "main").await?;
+    let now = Utc::now();
+
+    let existing: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mise_products WHERE company_id=$1 AND sku LIKE 'BENCH-%'",
+    )
+    .bind(cid)
+    .fetch_one(&mut *tx)
+    .await?;
+    if existing as usize >= count {
+        println!("bench-seed: already have {existing} synthetic BENCH-* products (>= {count}).");
+        return Ok(());
+    }
+
+    let chunk = 1000usize;
+    let start = existing as usize;
+    for base in (start..count).step_by(chunk) {
+        let end = (base + chunk).min(count);
+        let n = end - base;
+        let mut p_ids = Vec::with_capacity(n);
+        let mut v_ids = Vec::with_capacity(n);
+        let mut names = Vec::with_capacity(n);
+        let mut skus = Vec::with_capacity(n);
+        let mut prices = Vec::with_capacity(n);
+        let mut costs = Vec::with_capacity(n);
+        let mut qtys = Vec::with_capacity(n);
+        let mut vals = Vec::with_capacity(n);
+        let mut b_ids = Vec::with_capacity(n);
+        let mut bc_ids = Vec::with_capacity(n);
+        let mut bcs = Vec::with_capacity(n);
+        let mut lot_ids = Vec::with_capacity(n);
+        let mut lots = Vec::with_capacity(n);
+
+        for i in base..end {
+            p_ids.push(Uuid::new_v4());
+            v_ids.push(Uuid::new_v4());
+            b_ids.push(Uuid::new_v4());
+            bc_ids.push(Uuid::new_v4());
+            lot_ids.push(Uuid::new_v4());
+            let grp = i % 97;
+            names.push(format!("Bench Item {i:06} Şəhər {grp}"));
+            skus.push(format!("BENCH-{i:06}"));
+            bcs.push(format!("99{:011}", i));
+            lots.push(format!("BENCH-LOT-{i:06}"));
+            let c = Decimal::from(10 + (i % 90) as i64);
+            let p = Decimal::from(20 + (i % 150) as i64);
+            let q = Decimal::from((i % 25) as i64 + 1);
+            costs.push(c);
+            prices.push(p);
+            qtys.push(q);
+            vals.push(q * c);
+        }
+
+        sqlx::query(
+            "INSERT INTO mise_products
+             (id, created_at, updated_at, organization_id, company_id, name, name_i18n, sku, product_type, base_uom_id,
+              purchase_price, retail_price, min_price, track_inventory, track_batches, track_expiry, min_stock_qty, description, extension_metadata, is_archived, is_active)
+             SELECT u.id, $1, $1, $2, $3, u.name, jsonb_build_object('ru', u.name, 'az', u.name, 'en', u.name), u.sku, 'goods', $4,
+                    u.cost, u.price, u.cost, true, true, false, 5.0000, '', '{}'::jsonb, false, true
+             FROM UNNEST($5::uuid[], $6::text[], $7::text[], $8::numeric[], $9::numeric[]) AS u(id, name, sku, cost, price)",
+        ).bind(now).bind(oid).bind(cid).bind(uom_id)
+         .bind(&p_ids).bind(&names).bind(&skus).bind(&costs).bind(&prices)
+         .execute(&mut *tx).await?;
+
+        sqlx::query(
+            "INSERT INTO mise_product_variants
+             (id, created_at, updated_at, organization_id, company_id, product_id, name, sku, is_default, is_archived, is_active)
+             SELECT u.vid, $1, $1, $2, $3, u.pid, u.name, u.sku, true, false, true
+             FROM UNNEST($4::uuid[], $5::uuid[], $6::text[], $7::text[]) AS u(vid, pid, name, sku)",
+        ).bind(now).bind(oid).bind(cid).bind(&v_ids).bind(&p_ids).bind(&names).bind(&skus)
+         .execute(&mut *tx).await?;
+
+        sqlx::query(
+            "INSERT INTO mise_barcodes
+             (id, created_at, updated_at, organization_id, company_id, product_id, variant_id, code, barcode_type, is_primary, is_active)
+             SELECT u.bcid, $1, $1, $2, $3, u.pid, u.vid, u.code, 'ean13', true, true
+             FROM UNNEST($4::uuid[], $5::uuid[], $6::uuid[], $7::text[]) AS u(bcid, pid, vid, code)",
+        ).bind(now).bind(oid).bind(cid).bind(&bc_ids).bind(&p_ids).bind(&v_ids).bind(&bcs)
+         .execute(&mut *tx).await?;
+
+        sqlx::query(
+            "INSERT INTO mise_stock_balances
+             (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, product_id, variant_id,
+              on_hand_qty, reserved_qty, total_value, avg_unit_cost)
+             SELECT u.bid, $1, $1, $2, $3, $4, $5, $6, u.pid, u.vid, u.qty, 0, u.val, u.cost
+             FROM UNNEST($7::uuid[], $8::uuid[], $9::uuid[], $10::numeric[], $11::numeric[], $12::numeric[]) AS u(bid, pid, vid, qty, val, cost)",
+        ).bind(now).bind(oid).bind(cid).bind(br_id).bind(wh_id).bind(loc_id)
+         .bind(&b_ids).bind(&p_ids).bind(&v_ids).bind(&qtys).bind(&vals).bind(&costs)
+         .execute(&mut *tx).await?;
+
+        sqlx::query(
+            "INSERT INTO mise_stock_batches
+             (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, product_id, variant_id,
+              batch_number, received_at, expiry_date, unit_cost, initial_qty, remaining_qty, supplier_id,
+              source_doc_type, source_doc_id, source_line_id, is_quarantined, is_damaged, idempotency_key)
+             SELECT u.lid, $1, $1, $2, $3, $4, $5, $6, u.pid, u.vid, u.lot, $1, NULL, u.cost, u.qty, u.qty, NULL,
+                    'bench_seed', '', '', false, false, ''
+             FROM UNNEST($7::uuid[], $8::uuid[], $9::uuid[], $10::text[], $11::numeric[], $12::numeric[]) AS u(lid, pid, vid, lot, cost, qty)",
+        ).bind(now).bind(oid).bind(cid).bind(br_id).bind(wh_id).bind(loc_id)
+         .bind(&lot_ids).bind(&p_ids).bind(&v_ids).bind(&lots).bind(&costs).bind(&qtys)
+         .execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    println!("bench-seed complete: total BENCH-* products for {company_code} = {count}");
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let cfg = AppConfig::from_env()?;
+    let pool = create_pool(&cfg.database_url, 8).await?;
+
+    match cli.cmd {
+        Cmd::Migrate => {
+            MIGRATOR.run(&pool).await?;
+            println!("SQLx migrations applied successfully.");
+        }
+        Cmd::AdoptDjangoSchema => adopt_django_schema(&pool).await?,
+        Cmd::SeedDemo => seed_demo(&pool).await?,
+        Cmd::SeedCatalog => seed_catalog(&pool).await?,
+        Cmd::Verify => verify(&pool).await?,
+        Cmd::RebuildStock => {
+            let mut tx = pool.begin().await?;
+            let n = rebuild_stock_balances_for_company(&mut tx, None).await?;
+            tx.commit().await?;
+            println!("Rebuilt {n} StockBalance rows from immutable StockMovement ledger.");
+        }
+        Cmd::BenchSeed {
+            count,
+            company_code,
+        } => bench_seed(&pool, count, &company_code).await?,
+    }
+    Ok(())
+}

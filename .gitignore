@@ -31,3 +31,5 @@ coverage/
 htmlcov/
 *.log
 *.zip
+backend-rust/target/
+!backend-rust/migrations/*.sql
