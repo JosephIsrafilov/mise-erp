@@ -373,7 +373,6 @@ def run_suite(django_url: str, rust_url: str, *, allow_mutations: bool) -> None:
         f"/api/v1/catalog/brands/?company_id={d_comp_ret['id']}",
         f"/api/v1/catalog/categories/?company_id={d_comp_ret['id']}",
         f"/api/v1/catalog/attributes/?company_id={d_comp_ret['id']}",
-        f"/api/v1/catalog/price-lists/?company_id={d_comp_ret['id']}",
         f"/api/v1/inventory/locations/?branch_id={d_b_main['id']}",
         f"/api/v1/purchasing/suppliers/?company_id={d_comp_ret['id']}",
     ]:
@@ -382,6 +381,11 @@ def run_suite(django_url: str, rust_url: str, *, allow_mutations: bool) -> None:
         sc_r, rd = http_req(rust_url, "GET", r_ep, token=r_owner["access"])
         assert sc_d == 200 and sc_r == 200, (ep, sc_d, sc_r)
         check_schema_keys(ep, dd, rd)
+    # Demo seed note: report price-lists seed difference explicitly instead of hiding it with compare_len=False.
+    sc_dp, d_pl_seed = http_req(django_url, "GET", f"/api/v1/catalog/price-lists/?company_id={d_comp_ret['id']}", token=d_owner["access"])
+    sc_rp, r_pl_seed = http_req(rust_url, "GET", f"/api/v1/catalog/price-lists/?company_id={r_comp_ret['id']}", token=r_owner["access"])
+    assert sc_dp == 200 and sc_rp == 200
+    print(f"  [INFO] demo-seed price-lists count (tested separately from fixture): django={len(d_pl_seed)} rust={len(r_pl_seed)}")
     # Full set parity on reference codes shared between demo seeds
     _, d_uoms_ref = http_req(django_url, "GET", f"/api/v1/catalog/uoms/?company_id={d_comp_ret['id']}", token=d_owner["access"])
     _, r_uoms_ref = http_req(rust_url, "GET", f"/api/v1/catalog/uoms/?company_id={r_comp_ret['id']}", token=r_owner["access"])
@@ -572,6 +576,16 @@ def run_suite(django_url: str, rust_url: str, *, allow_mutations: bool) -> None:
             _, po_end = http_req(base, "GET", f"/api/v1/purchasing/purchase-orders/{po['id']}/", token=tok)
             assert po_end["status"] == "received", (label, po_end["status"])
 
+            # Unified price-list + item parity (independent of demo seed differences!)
+            sc, pl = http_req(base, "POST", "/api/v1/catalog/price-lists/", token=tok, body={
+                "company": comp_id, "code": f"PL-PFX-{tag}", "name": f"Parity PL {tag}", "currency": "AZN", "is_active": True,
+            })
+            assert sc == 201, (label, sc, pl)
+            sc, pl_item = http_req(base, "POST", f"/api/v1/catalog/price-lists/{pl['id']}/items/", token=tok, body={
+                "product": prod["id"], "variant": var_id, "price": "145.50",
+            })
+            assert sc == 201, (label, sc, pl_item)
+
             # Collect FULL fixture state for cross-server row-by-row comparison
             _, bal_all = http_req(base, "GET", f"/api/v1/inventory/balances/?branch_id={branch_id}&search=PAR-FIFO-{tag}&page_size=50", token=tok)
             _, bat_all = http_req(base, "GET", f"/api/v1/inventory/batches/?branch_id={branch_id}&variant_id={var_id}&page_size=50", token=tok)
@@ -590,6 +604,8 @@ def run_suite(django_url: str, rust_url: str, *, allow_mutations: bool) -> None:
                     assert req_act in actions, f"Rust missing persisted audit action {req_act}; got {sorted(actions)}"
 
             fx[label] = {
+                "price_list": pl,
+                "price_list_item": pl_item,
                 "variants_search": v_srch["results"],
                 "balances": bal_all["results"],
                 "batches": bat_all["results"],
@@ -602,6 +618,15 @@ def run_suite(django_url: str, rust_url: str, *, allow_mutations: bool) -> None:
             }
 
         # Strict full-row comparison (ALL rows, ALL Decimal values, UoMs, statuses, batch allocations)
+        check_schema_keys("fixture.price_list", fx["django"]["price_list"], fx["rust"]["price_list"])
+        assert_rows_parity(
+            "fixture.price_list_items",
+            [fx["django"]["price_list_item"]],
+            [fx["rust"]["price_list_item"]],
+            key_fn=lambda r: f"PL-PFX-{tag}",
+            fields=["price"],
+            decimal_fields={"price"},
+        )
         assert_rows_parity(
             "fixture.variants_search",
             fx["django"]["variants_search"],
