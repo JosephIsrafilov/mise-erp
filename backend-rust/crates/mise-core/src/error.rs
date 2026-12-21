@@ -17,6 +17,8 @@ pub enum AppError {
     NotFound(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("{0}")]
+    ConflictJson(Value),
     #[error("Service unavailable: {0}")]
     Unavailable(String),
     #[error("Database error")]
@@ -65,6 +67,7 @@ impl IntoResponse for AppError {
             AppError::Conflict(msg) => {
                 (StatusCode::CONFLICT, Json(json!({ "detail": msg }))).into_response()
             }
+            AppError::ConflictJson(v) => (StatusCode::CONFLICT, Json(v)).into_response(),
             AppError::Unavailable(msg) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({ "detail": msg })),

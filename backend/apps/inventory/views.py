@@ -154,6 +154,15 @@ class StockBalanceListView(APIView):
         loc_type = request.query_params.get("location_type")
         if loc_type:
             qs = qs.filter(location__location_type=loc_type)
+        raw_vids = request.query_params.get("variant_ids", "").strip()
+        if raw_vids:
+            parts = [p.strip() for p in raw_vids.split(",") if p.strip()][:100]
+            try:
+                parsed_vids = [uuid.UUID(p) for p in parts]
+            except ValueError as exc:
+                raise ValidationError({"variant_ids": "All variant_ids must be valid UUIDs."}) from exc
+            if parsed_vids:
+                qs = qs.filter(variant_id__in=parsed_vids)
         search = request.query_params.get("search", "").strip()
         if search:
             qs = qs.filter(

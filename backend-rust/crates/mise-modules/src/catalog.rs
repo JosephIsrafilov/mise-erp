@@ -2003,11 +2003,24 @@ pub async fn products_list(
         }
         if !search.is_empty() {
             let pat = format!("%{search}%");
-            qb.push(" AND (p.name ILIKE ").push_bind(pat.clone())
-              .push(" OR p.sku ILIKE ").push_bind(pat.clone())
-              .push(" OR EXISTS (SELECT 1 FROM mise_barcodes bc WHERE bc.product_id = p.id AND bc.code ILIKE ").push_bind(pat.clone()).push(")")
-              .push(" OR EXISTS (SELECT 1 FROM mise_product_variants pv WHERE pv.product_id = p.id AND (pv.sku ILIKE ").push_bind(pat.clone())
-              .push(" OR pv.name ILIKE ").push_bind(pat).push(")))");
+            qb.push(" AND p.id IN (")
+                .push("SELECT p2.id FROM mise_products p2 WHERE p2.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND (p2.name ILIKE ")
+                .push_bind(pat.clone())
+                .push(" OR p2.sku ILIKE ")
+                .push_bind(pat.clone())
+                .push(") UNION SELECT pv.product_id FROM mise_product_variants pv WHERE pv.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND (pv.sku ILIKE ")
+                .push_bind(pat.clone())
+                .push(" OR pv.name ILIKE ")
+                .push_bind(pat.clone())
+                .push(") UNION SELECT bc.product_id FROM mise_barcodes bc WHERE bc.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND bc.code ILIKE ")
+                .push_bind(pat)
+                .push(")");
         }
         if low_stock {
             if let Some(bid) = branch_uuid {
@@ -3066,4 +3079,164 @@ pub async fn attribute_values_upsert(
             "value_date": v_date, "value_option": v_opt, "display_value": display_value,
         })),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VariantSearchQuery {
+    pub company_id: Option<String>,
+    pub search: Option<String>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
+}
+
+/// Paginated variant search for pickers (name, variant name, SKU, barcode) without N+1 requests.
+pub async fn variants_search(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<VariantSearchQuery>,
+) -> AppResult<Json<Value>> {
+    let user = state.require_user(&headers).await?;
+    let comp_ids = match q.company_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let cid = parse_uuid_param(raw, "company_id")?;
+            require_company_perm(&state, &user, cid, "catalog.view").await?;
+            vec![cid]
+        }
+        None => {
+            let all = get_accessible_company_ids(&state.pool, user.id, None).await?;
+            let mut ok = Vec::new();
+            for cid in all {
+                if let Ok(oid) = assert_company_access(&state.pool, &user, cid).await {
+                    if user_has_permission(&state.pool, user.id, "catalog.view", Some(oid), None)
+                        .await?
+                    {
+                        ok.push(cid);
+                    }
+                }
+            }
+            ok
+        }
+    };
+    let page = q.page.unwrap_or(1).max(1);
+    let page_size = q.page_size.unwrap_or(20).clamp(1, 100);
+    let offset = (page - 1) * page_size;
+    if comp_ids.is_empty() {
+        return Ok(Json(paginated_response(
+            0,
+            page,
+            page_size,
+            vec![],
+            "/api/v1/catalog/variants/search/",
+        )));
+    }
+    let search = q.search.as_deref().unwrap_or("").trim().to_string();
+    let push_filters = |qb: &mut QueryBuilder<'_, Postgres>| {
+        qb.push(" WHERE v.company_id = ANY(")
+            .push_bind(comp_ids.clone())
+            .push(") AND v.is_archived = false AND v.is_active = true AND p.is_archived = false");
+        if !search.is_empty() {
+            let pat = format!("%{search}%");
+            qb.push(" AND v.id IN (")
+                .push("SELECT v2.id FROM mise_product_variants v2 WHERE v2.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND (v2.sku ILIKE ")
+                .push_bind(pat.clone())
+                .push(" OR v2.name ILIKE ")
+                .push_bind(pat.clone())
+                .push(") UNION SELECT v2.id FROM mise_product_variants v2 JOIN mise_products p2 ON p2.id = v2.product_id WHERE p2.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND (p2.name ILIKE ")
+                .push_bind(pat.clone())
+                .push(" OR p2.sku ILIKE ")
+                .push_bind(pat.clone())
+                .push(") UNION SELECT v2.id FROM mise_product_variants v2 JOIN mise_barcodes bc ON bc.product_id = v2.product_id AND (bc.variant_id = v2.id OR bc.variant_id IS NULL) WHERE bc.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND bc.code ILIKE ")
+                .push_bind(pat)
+                .push(")");
+        }
+    };
+
+    let mut cqb = QueryBuilder::<Postgres>::new(
+        "SELECT COUNT(*) FROM mise_product_variants v JOIN mise_products p ON p.id = v.product_id",
+    );
+    push_filters(&mut cqb);
+    let total: i64 = cqb.build_query_scalar().fetch_one(&state.pool).await?;
+
+    #[derive(sqlx::FromRow)]
+    struct VariantSearchRow {
+        id: Uuid,
+        product_id: Uuid,
+        product_name: String,
+        product_sku: String,
+        variant_name: String,
+        sku: String,
+        uom_symbol: String,
+        track_inventory: bool,
+    }
+    let mut qb = QueryBuilder::<Postgres>::new(
+        "SELECT v.id, v.product_id, p.name AS product_name, p.sku AS product_sku,
+                v.name AS variant_name, v.sku, u.symbol AS uom_symbol, p.track_inventory
+         FROM mise_product_variants v
+         JOIN mise_products p ON p.id = v.product_id
+         JOIN mise_uoms u ON u.id = p.base_uom_id",
+    );
+    push_filters(&mut qb);
+    qb.push(" ORDER BY p.name ASC, v.sku ASC LIMIT ")
+        .push_bind(page_size)
+        .push(" OFFSET ")
+        .push_bind(offset);
+
+    let rows: Vec<VariantSearchRow> = qb.build_query_as().fetch_all(&state.pool).await?;
+    let var_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let prod_ids: Vec<Uuid> = rows.iter().map(|r| r.product_id).collect();
+    let mut bc_map: std::collections::HashMap<Uuid, Vec<String>> = std::collections::HashMap::new();
+    if !prod_ids.is_empty() {
+        let bc_rows: Vec<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT product_id, variant_id, code FROM mise_barcodes
+             WHERE is_active = true AND product_id = ANY($1) AND (variant_id = ANY($2) OR variant_id IS NULL)
+             ORDER BY is_primary DESC, code ASC",
+        )
+        .bind(&prod_ids)
+        .bind(&var_ids)
+        .fetch_all(&state.pool)
+        .await?;
+        for r in &rows {
+            let mut codes: Vec<String> = Vec::new();
+            for (pid, vid, code) in &bc_rows {
+                if *pid == r.product_id
+                    && (vid.is_none() || *vid == Some(r.id))
+                    && !codes.contains(code)
+                {
+                    codes.push(code.clone());
+                }
+            }
+            bc_map.insert(r.id, codes);
+        }
+    }
+
+    let results: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            let barcodes = bc_map.remove(&r.id).unwrap_or_default();
+            json!({
+                "id": r.id,
+                "product": r.product_id,
+                "product_name": r.product_name,
+                "product_sku": r.product_sku,
+                "variant_name": r.variant_name,
+                "sku": r.sku,
+                "barcodes": barcodes,
+                "uom_symbol": r.uom_symbol,
+                "track_inventory": r.track_inventory,
+            })
+        })
+        .collect();
+    Ok(Json(paginated_response(
+        total,
+        page,
+        page_size,
+        results,
+        "/api/v1/catalog/variants/search/",
+    )))
 }

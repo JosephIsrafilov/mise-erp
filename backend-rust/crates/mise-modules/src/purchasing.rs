@@ -2,7 +2,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
-use mise_core::audit::record_audit_event;
+use mise_core::audit::{record_audit_event, record_audit_event_tx};
 use mise_core::auth::AuthUser;
 use mise_core::decimal::{fmt4, parse_decimal_field, q4, ZERO};
 use mise_core::rbac::user_has_permission;
@@ -621,10 +621,8 @@ pub async fn po_create(
         .bind(po_id)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
-
-    let _ = record_audit_event(
-        &state.pool,
+    record_audit_event_tx(
+        &mut tx,
         "purchasing.po_created",
         "purchase_order",
         &po_id.to_string(),
@@ -635,7 +633,8 @@ pub async fn po_create(
         Some(scope.branch_id),
         json!({"number": number, "supplier": sup_name}),
     )
-    .await;
+    .await?;
+    tx.commit().await?;
     let include_cost = user_has_permission(
         &state.pool,
         user.id,
@@ -1084,11 +1083,9 @@ pub async fn grn_create(
     } else {
         None
     };
-    tx.commit().await?;
-
     if let Some((num, sup_name, po_num, lcount)) = posted_audit {
-        let _ = record_audit_event(
-            &state.pool,
+        record_audit_event_tx(
+            &mut tx,
             "purchasing.receipt_posted",
             "goods_receipt",
             &grn_id.to_string(),
@@ -1099,8 +1096,9 @@ pub async fn grn_create(
             Some(scope.branch_id),
             json!({"number": num, "supplier": sup_name, "lines": lcount, "purchase_order": po_num}),
         )
-        .await;
+        .await?;
     }
+    tx.commit().await?;
     let include_cost = user_has_permission(
         &state.pool,
         user.id,
@@ -1138,10 +1136,9 @@ pub async fn grn_post(
 
     let mut tx = state.pool.begin().await?;
     let (num, sup_name, po_num, lcount) = post_grn_tx(&mut tx, grn_id, user.id, idem).await?;
-    tx.commit().await?;
     if lcount > 0 {
-        let _ = record_audit_event(
-            &state.pool,
+        record_audit_event_tx(
+            &mut tx,
             "purchasing.receipt_posted",
             "goods_receipt",
             &grn_id.to_string(),
@@ -1152,8 +1149,9 @@ pub async fn grn_post(
             Some(scope.branch_id),
             json!({"number": num, "supplier": sup_name, "lines": lcount, "purchase_order": po_num}),
         )
-        .await;
+        .await?;
     }
+    tx.commit().await?;
     let include_cost = user_has_permission(
         &state.pool,
         user.id,
