@@ -551,6 +551,7 @@
     "SHIFTS_SUBTITLE": "Open and closed shifts, cash counts, and discrepancies.",
     "NO_OPEN_SHIFT_REFUND": "Open a shift in this branch before processing a refund.",
     "CLOSE_CONFIRM": "Confirm shift close",
+    "CLOSE_OPEN_DRAFTS_WARN": "Open draft sales: {{count}}. Complete or cancel them before closing the shift.",
     "CLOSE_UNSETTLED_WARN": "Unsettled partial sales: {{count}}. Complete or cancel them before closing.",
     "EMPTY_RECEIPTS": "No completed receipts yet.",
     "EMPTY_REFUNDS": "No refunds yet.",

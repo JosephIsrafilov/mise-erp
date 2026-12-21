@@ -1050,3 +1050,302 @@ async fn cancel_partial_sale_close_guards_two_batch_refund_and_rbac() {
     assert_eq!(sh2_closed["expected_cash"], "50.00");
     assert_eq!(sh2_closed["cash_discrepancy"], "0.00");
 }
+
+#[tokio::test]
+async fn close_shift_blocks_open_draft_releases_reservations_and_rejects_pay_on_closed_shift() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let fx = setup_pos_fixture(pool).await;
+
+    let (_, Json(sh)) = shifts_open(
+        State(fx.state.clone()),
+        fx.cashier_h.clone(),
+        Json(json!({ "register_id": fx.reg_id, "opening_float": "20.00" })),
+    )
+    .await
+    .unwrap();
+    let sh_id = sh["id"].as_str().unwrap().to_string();
+
+    // 1. Create an open draft sale (2 units of coffee) -> holds active stock reservation
+    let (st, Json(draft)) = sales_create(
+        State(fx.state.clone()),
+        fx.cashier_h.clone(),
+        Json(json!({
+            "shift_id": sh_id,
+            "lines": [{ "variant_id": fx.coffee_vid, "qty": "2" }],
+        })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(draft["status"], "draft");
+    let draft_id = draft["id"].as_str().unwrap().to_string();
+
+    let reserved_before: Decimal =
+        sqlx::query_scalar("SELECT reserved_qty FROM mise_stock_balances WHERE variant_id=$1")
+            .bind(fx.coffee_vid)
+            .fetch_one(&fx.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(reserved_before, "2".parse::<Decimal>().unwrap());
+
+    // 2. Closing shift while draft is open -> 409 with code = open_draft_sales
+    let close_err = shifts_close(
+        State(fx.state.clone()),
+        fx.cashier_h.clone(),
+        Path(sh_id.clone()),
+        Json(json!({ "counted_cash": "20.00" })),
+    )
+    .await
+    .unwrap_err();
+    match close_err {
+        AppError::ConflictJson(v) => {
+            assert_eq!(v["code"], "open_draft_sales");
+            assert_eq!(v["open_draft_sales_count"], 1);
+        }
+        other => panic!("expected ConflictJson(open_draft_sales), got {other:?}"),
+    }
+
+    // 3. Cancel the draft -> reservations released, reserved_qty back to 0
+    let Json(cancelled) = sales_cancel(
+        State(fx.state.clone()),
+        fx.cashier_h.clone(),
+        Path(draft_id.clone()),
+        Some(Json(json!({ "reason": "Customer walked away" }))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+
+    let active_res_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mise_stock_reservations WHERE reference_id=$1 AND status='active'",
+    )
+    .bind(&draft_id)
+    .fetch_one(&fx.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(active_res_cnt, 0);
+
+    let reserved_after: Decimal =
+        sqlx::query_scalar("SELECT reserved_qty FROM mise_stock_balances WHERE variant_id=$1")
+            .bind(fx.coffee_vid)
+            .fetch_one(&fx.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(reserved_after, Decimal::ZERO);
+
+    // 4. Now shift closes cleanly
+    let Json(closed) = shifts_close(
+        State(fx.state.clone()),
+        fx.cashier_h.clone(),
+        Path(sh_id.clone()),
+        Json(json!({ "counted_cash": "20.00" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(closed["status"], "closed");
+    assert_eq!(closed["open_draft_sales_count"], 0);
+
+    // 5. Server guard: even if a legacy draft exists on a closed shift, paying or completing it returns 409
+    let legacy_draft_id = Uuid::new_v4();
+    let sh_uuid = Uuid::parse_str(&sh_id).unwrap();
+    sqlx::query(
+        "INSERT INTO mise_pos_sales
+         (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, register_id, shift_id,
+          cashier_id, number, status, currency, subtotal, total_amount, paid_cash, paid_card, cash_tendered,
+          cash_change, total_cost, is_simulated_payment, idempotency_key, notes)
+         VALUES ($1,now(),now(),$2,$3,$4,$5,$6,$7,$8,'CHK-LEGACY-DRAFT','draft','AZN',4.00,4.00,0,0,0,0,0,true,'','')",
+    )
+    .bind(legacy_draft_id)
+    .bind(fx.org_id)
+    .bind(fx.comp_id)
+    .bind(fx.branch_id)
+    .bind(fx.wh_id)
+    .bind(fx.reg_id)
+    .bind(sh_uuid)
+    .bind(fx.cashier_id)
+    .execute(&fx.state.pool)
+    .await
+    .unwrap();
+
+    let pay_err = sales_add_payment(
+        State(fx.state.clone()),
+        fx.cashier_h.clone(),
+        Path(legacy_draft_id.to_string()),
+        Json(json!({ "method": "cash", "amount": "4.00" })),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(pay_err, AppError::Conflict(_)),
+        "expected 409 on pay_sale for closed shift, got {pay_err:?}"
+    );
+
+    let comp_err = sales_complete(
+        State(fx.state.clone()),
+        fx.cashier_h.clone(),
+        Path(legacy_draft_id.to_string()),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(comp_err, AppError::Conflict(_)),
+        "expected 409 on complete_sale for closed shift, got {comp_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_idempotency_key_same_and_conflicting_payload_never_500() {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let fx = setup_pos_fixture(pool).await;
+
+    // 1. Concurrent shifts_open with same idempotency_key & identical payload -> both Ok (201 + 200), same shift id
+    let open_key = format!("conc-open-same-{}", fx.reg_id);
+    let (ro1, ro2) = tokio::join!(
+        shifts_open(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Json(
+                json!({ "register_id": fx.reg_id, "opening_float": "10.00", "idempotency_key": open_key })
+            ),
+        ),
+        shifts_open(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Json(
+                json!({ "register_id": fx.reg_id, "opening_float": "10.00", "idempotency_key": open_key })
+            ),
+        ),
+    );
+    let (st_o1, Json(sh1)) = ro1.expect("concurrent open 1 must succeed");
+    let (st_o2, Json(sh2)) = ro2.expect("concurrent open 2 must succeed");
+    assert_eq!(sh1["id"], sh2["id"]);
+    assert!(
+        (st_o1 == StatusCode::CREATED && st_o2 == StatusCode::OK)
+            || (st_o1 == StatusCode::OK && st_o2 == StatusCode::CREATED)
+    );
+    let sh_id = sh1["id"].as_str().unwrap().to_string();
+
+    // 2. Concurrent sales_create with same idempotency_key & identical payload -> both Ok (201 + 200), same sale id
+    let sale_same_key = format!("conc-sale-same-{}", fx.reg_id);
+    let (rs1, rs2) = tokio::join!(
+        sales_create(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Json(json!({
+                "shift_id": sh_id,
+                "lines": [{ "variant_id": fx.coffee_vid, "qty": "1" }],
+                "idempotency_key": sale_same_key,
+            })),
+        ),
+        sales_create(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Json(json!({
+                "shift_id": sh_id,
+                "lines": [{ "variant_id": fx.coffee_vid, "qty": "1" }],
+                "idempotency_key": sale_same_key,
+            })),
+        ),
+    );
+    let (st_s1, Json(v_s1)) = rs1.expect("concurrent sale same payload 1 must not 500");
+    let (st_s2, Json(v_s2)) = rs2.expect("concurrent sale same payload 2 must not 500");
+    assert_eq!(v_s1["id"], v_s2["id"]);
+    assert!(
+        (st_s1 == StatusCode::CREATED && st_s2 == StatusCode::OK)
+            || (st_s1 == StatusCode::OK && st_s2 == StatusCode::CREATED)
+    );
+    let sale_id = v_s1["id"].as_str().unwrap().to_string();
+
+    // 3. Concurrent sales_create with same idempotency_key & DIFFERENT payload -> 1 Ok + 1 Conflict (409), never 500
+    let sale_diff_key = format!("conc-sale-diff-{}", fx.reg_id);
+    let (rd1, rd2) = tokio::join!(
+        sales_create(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Json(json!({
+                "shift_id": sh_id,
+                "lines": [{ "variant_id": fx.coffee_vid, "qty": "1" }],
+                "idempotency_key": sale_diff_key,
+            })),
+        ),
+        sales_create(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Json(json!({
+                "shift_id": sh_id,
+                "lines": [{ "variant_id": fx.coffee_vid, "qty": "2" }],
+                "idempotency_key": sale_diff_key,
+            })),
+        ),
+    );
+    let mut ok_cnt = 0;
+    let mut conflict_cnt = 0;
+    for r in [rd1, rd2] {
+        match r {
+            Ok(_) => ok_cnt += 1,
+            Err(AppError::Conflict(_)) => conflict_cnt += 1,
+            Err(other) => panic!("expected Ok or Conflict(409), got {other:?}"),
+        }
+    }
+    assert_eq!((ok_cnt, conflict_cnt), (1, 1));
+
+    // 4. Concurrent sales_add_payment with same idempotency_key & identical payload -> both Ok, only 1 payment row
+    let pay_same_key = format!("conc-pay-same-{}", fx.reg_id);
+    let (rp1, rp2) = tokio::join!(
+        sales_add_payment(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Path(sale_id.clone()),
+            Json(json!({ "method": "cash", "amount": "1.00", "idempotency_key": pay_same_key })),
+        ),
+        sales_add_payment(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Path(sale_id.clone()),
+            Json(json!({ "method": "cash", "amount": "1.00", "idempotency_key": pay_same_key })),
+        ),
+    );
+    assert!(rp1.is_ok(), "concurrent payment 1 failed: {rp1:?}");
+    assert!(rp2.is_ok(), "concurrent payment 2 failed: {rp2:?}");
+    let pay_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mise_pos_payments WHERE organization_id=$1 AND idempotency_key=$2",
+    )
+    .bind(fx.org_id)
+    .bind(&pay_same_key)
+    .fetch_one(&fx.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(pay_rows, 1);
+
+    // 5. Concurrent sales_add_payment with same idempotency_key & DIFFERENT payload -> 1 Ok + 1 Conflict (409)
+    let pay_diff_key = format!("conc-pay-diff-{}", fx.reg_id);
+    let (rpd1, rpd2) = tokio::join!(
+        sales_add_payment(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Path(sale_id.clone()),
+            Json(json!({ "method": "cash", "amount": "1.00", "idempotency_key": pay_diff_key })),
+        ),
+        sales_add_payment(
+            State(fx.state.clone()),
+            fx.cashier_h.clone(),
+            Path(sale_id.clone()),
+            Json(json!({ "method": "card", "amount": "1.50", "idempotency_key": pay_diff_key })),
+        ),
+    );
+    let mut p_ok = 0;
+    let mut p_conflict = 0;
+    for r in [rpd1, rpd2] {
+        match r {
+            Ok(_) => p_ok += 1,
+            Err(AppError::Conflict(_)) => p_conflict += 1,
+            Err(other) => panic!("expected Ok or Conflict(409), got {other:?}"),
+        }
+    }
+    assert_eq!((p_ok, p_conflict), (1, 1));
+}

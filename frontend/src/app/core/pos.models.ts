@@ -70,6 +70,7 @@ export interface PosShift {
   refunds_count: number;
   refunds_total: string;
   net_sales: string;
+  open_draft_sales_count?: number;
   unsettled_sales_count: number;
   pending_refunds_count: number;
   opened_at: string;

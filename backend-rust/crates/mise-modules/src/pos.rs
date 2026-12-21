@@ -309,6 +309,7 @@ struct ShiftTotals {
     refunds_count: i64,
     refunds_total: Decimal,
     net_sales: Decimal,
+    open_draft_sales_count: i64,
     unsettled_sales_count: i64,
     pending_refunds_count: i64,
 }
@@ -347,6 +348,13 @@ async fn compute_shift_totals_tx(
     .fetch_one(&mut **tx)
     .await?;
 
+    let open_draft_sales_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mise_pos_sales WHERE shift_id = $1 AND status = 'draft'",
+    )
+    .bind(shift_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
     let unsettled_sales_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM mise_pos_sales WHERE shift_id = $1 AND status = 'partially_paid'",
     )
@@ -377,6 +385,7 @@ async fn compute_shift_totals_tx(
         refunds_count,
         refunds_total: q2(refunds_total),
         net_sales,
+        open_draft_sales_count,
         unsettled_sales_count,
         pending_refunds_count,
     })
@@ -463,6 +472,7 @@ async fn fetch_shift_dto(pool: &PgPool, id: Uuid) -> AppResult<Value> {
         "refunds_count": totals.refunds_count,
         "refunds_total": fmt2(totals.refunds_total),
         "net_sales": fmt2(totals.net_sales),
+        "open_draft_sales_count": totals.open_draft_sales_count,
         "unsettled_sales_count": totals.unsettled_sales_count,
         "pending_refunds_count": totals.pending_refunds_count,
         "opened_at": r.opened_at.to_rfc3339(),
@@ -1223,7 +1233,7 @@ async fn complete_sale_tx(
         .await?;
     }
 
-    sqlx::query(
+    let upd = sqlx::query(
         "UPDATE mise_pos_sales
          SET status='completed', total_cost=$1, completed_at=$2, complete_idempotency_key=$3, updated_at=$2
          WHERE id=$4",
@@ -1233,7 +1243,15 @@ async fn complete_sale_tx(
     .bind(idem_key)
     .bind(sale_id)
     .execute(&mut **tx)
-    .await?;
+    .await;
+    if let Err(e) = upd {
+        if is_unique_violation(&e) && !idem_key.is_empty() {
+            return Err(AppError::Conflict(format!(
+                "Idempotency key '{idem_key}' was already used on another sale."
+            )));
+        }
+        return Err(e.into());
+    }
 
     // Strict transactional audit: if audit write fails, the entire sale completion rolls back!
     record_audit_event_tx(
@@ -1522,7 +1540,7 @@ async fn finalize_refund_tx(
         .await?;
     }
 
-    sqlx::query(
+    let upd = sqlx::query(
         "UPDATE mise_pos_refunds
          SET status='completed', shift_id=$1, approved_by_id=$2, total_amount=$3,
              total_cost_restored=$4, approve_idempotency_key=$5, completed_at=$6, updated_at=$6
@@ -1536,7 +1554,15 @@ async fn finalize_refund_tx(
     .bind(now)
     .bind(refund_id)
     .execute(&mut **tx)
-    .await?;
+    .await;
+    if let Err(e) = upd {
+        if is_unique_violation(&e) && !approve_idem.is_empty() {
+            return Err(AppError::Conflict(format!(
+                "Idempotency key '{approve_idem}' was already used on another refund."
+            )));
+        }
+        return Err(e.into());
+    }
 
     let action = if rf.requested_by_id == approver.id {
         "pos.refund_completed"
@@ -2059,13 +2085,26 @@ pub async fn shifts_open(
         }
     }
 
-    let already_open: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM mise_pos_shifts WHERE register_id=$1 AND status='open' LIMIT 1",
+    let already_open: Option<(Uuid, String, Decimal)> = sqlx::query_as(
+        "SELECT id, open_idempotency_key, opening_float
+         FROM mise_pos_shifts WHERE register_id=$1 AND status='open' LIMIT 1",
     )
     .bind(reg_id)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(open_id) = already_open {
+    if let Some((open_id, open_idem, open_float)) = already_open {
+        if !idem.is_empty() && open_idem == idem {
+            if q2(open_float) != opening_float {
+                return Err(AppError::Conflict(format!(
+                    "Idempotency key '{idem}' was already used to open a different shift."
+                )));
+            }
+            tx.commit().await?;
+            return Ok((
+                StatusCode::OK,
+                Json(fetch_shift_dto(&state.pool, open_id).await?),
+            ));
+        }
         return Err(AppError::ConflictJson(json!({
             "code": "shift_already_open",
             "detail": "This register already has an open shift.",
@@ -2098,6 +2137,41 @@ pub async fn shifts_open(
     .await;
     if let Err(e) = ins {
         if is_unique_violation(&e) {
+            let _ = tx.rollback().await;
+            if !idem.is_empty() {
+                let existing: Option<(Uuid, Uuid, Decimal)> = sqlx::query_as(
+                    "SELECT id, register_id, opening_float FROM mise_pos_shifts
+                     WHERE organization_id=$1 AND open_idempotency_key=$2 LIMIT 1",
+                )
+                .bind(org_id)
+                .bind(&idem)
+                .fetch_optional(&state.pool)
+                .await?;
+                if let Some((eid, erid, efloat)) = existing {
+                    if erid != reg_id || q2(efloat) != opening_float {
+                        return Err(AppError::Conflict(format!(
+                            "Idempotency key '{idem}' was already used to open a different shift."
+                        )));
+                    }
+                    return Ok((
+                        StatusCode::OK,
+                        Json(fetch_shift_dto(&state.pool, eid).await?),
+                    ));
+                }
+            }
+            if let Some(open_id) = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM mise_pos_shifts WHERE register_id=$1 AND status='open' LIMIT 1",
+            )
+            .bind(reg_id)
+            .fetch_optional(&state.pool)
+            .await?
+            {
+                return Err(AppError::ConflictJson(json!({
+                    "code": "shift_already_open",
+                    "detail": "This register already has an open shift.",
+                    "active_shift_id": open_id,
+                })));
+            }
             return Err(AppError::Conflict(
                 "This register already has an open shift or idempotency key collision.".into(),
             ));
@@ -2177,6 +2251,13 @@ pub async fn shifts_close(
     }
 
     let totals = compute_shift_totals_tx(&mut tx, sid, opening_float).await?;
+    if totals.open_draft_sales_count > 0 {
+        return Err(AppError::ConflictJson(json!({
+            "code": "open_draft_sales",
+            "detail": format!("Cannot close shift with {} open draft sale(s). Complete or cancel them first.", totals.open_draft_sales_count),
+            "open_draft_sales_count": totals.open_draft_sales_count,
+        })));
+    }
     if totals.unsettled_sales_count > 0 {
         return Err(AppError::ConflictJson(json!({
             "code": "unsettled_sales",
@@ -2204,7 +2285,7 @@ pub async fn shifts_close(
     }
 
     let now = Utc::now();
-    sqlx::query(
+    let upd = sqlx::query(
         "UPDATE mise_pos_shifts
          SET status='closed', closed_by_id=$1, expected_cash=$2, counted_cash=$3,
              cash_discrepancy=$4, discrepancy_note=$5, close_idempotency_key=$6, closed_at=$7, updated_at=$7
@@ -2219,7 +2300,16 @@ pub async fn shifts_close(
     .bind(now)
     .bind(sid)
     .execute(&mut *tx)
-    .await?;
+    .await;
+    if let Err(e) = upd {
+        if is_unique_violation(&e) && !idem.is_empty() {
+            let _ = tx.rollback().await;
+            return Err(AppError::Conflict(format!(
+                "Idempotency key '{idem}' was already used to close another shift."
+            )));
+        }
+        return Err(e.into());
+    }
 
     record_audit_event_tx(
         &mut tx,
@@ -2453,7 +2543,7 @@ pub async fn sales_create(
     let number = gen_doc_number("CHK");
     let now = Utc::now();
 
-    sqlx::query(
+    let ins = sqlx::query(
         "INSERT INTO mise_pos_sales
          (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, register_id, shift_id,
           cashier_id, number, status, currency, subtotal, total_amount, paid_cash, paid_card, cash_tendered,
@@ -2474,7 +2564,40 @@ pub async fn sales_create(
     .bind(&idem)
     .bind(&notes)
     .execute(&mut *tx)
-    .await?;
+    .await;
+    if let Err(e) = ins {
+        if is_unique_violation(&e) && !idem.is_empty() {
+            let _ = tx.rollback().await;
+            let existing: Option<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT id, shift_id FROM mise_pos_sales WHERE organization_id=$1 AND idempotency_key=$2 LIMIT 1",
+            )
+            .bind(org_id)
+            .bind(&idem)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some((eid, eshift)) = existing {
+                let existing_lines: Vec<(Uuid, Decimal)> = sqlx::query_as(
+                    "SELECT variant_id, qty FROM mise_pos_sale_lines WHERE sale_id=$1 ORDER BY variant_id ASC",
+                )
+                .bind(eid)
+                .fetch_all(&state.pool)
+                .await?;
+                if eshift != shift_id || existing_lines != lines {
+                    return Err(AppError::Conflict(format!(
+                        "Idempotency key '{idem}' was already used for a different POS sale."
+                    )));
+                }
+                return Ok((
+                    StatusCode::OK,
+                    Json(fetch_sale_dto(&state.pool, eid, inc_cost).await?),
+                ));
+            }
+            return Err(AppError::Conflict(format!(
+                "Idempotency key '{idem}' conflict while creating POS sale."
+            )));
+        }
+        return Err(e.into());
+    }
 
     let subtotal =
         write_sale_lines_and_reserve_tx(&mut tx, sale_id, &number, &loc, user.id, &lines).await?;
@@ -2526,14 +2649,25 @@ pub async fn sales_lines_patch(
     let lines = parse_and_merge_lines(&body)?;
 
     let mut tx = state.pool.begin().await?;
-    let (status, number): (String, String) =
-        sqlx::query_as("SELECT status, number FROM mise_pos_sales WHERE id=$1 FOR UPDATE")
-            .bind(sale_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (status, number, shift_id): (String, String, Uuid) = sqlx::query_as(
+        "SELECT status, number, shift_id FROM mise_pos_sales WHERE id=$1 FOR UPDATE",
+    )
+    .bind(sale_id)
+    .fetch_one(&mut *tx)
+    .await?;
     if status != "draft" {
         return Err(AppError::Conflict(
             "Cart lines can only be edited while sale is in draft status (cancel partially paid sales instead).".into(),
+        ));
+    }
+    let sh_status: String =
+        sqlx::query_scalar("SELECT status FROM mise_pos_shifts WHERE id=$1 FOR UPDATE")
+            .bind(shift_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if sh_status != "open" {
+        return Err(AppError::Conflict(
+            "Cannot edit draft sale on a closed shift.".into(),
         ));
     }
 
@@ -2696,7 +2830,7 @@ pub async fn sales_add_payment(
         ZERO
     };
     let now = Utc::now();
-    sqlx::query(
+    let ins = sqlx::query(
         "INSERT INTO mise_pos_payments
          (id, created_at, organization_id, company_id, branch_id, shift_id, sale_id, refund_id,
           method, direction, amount, tendered_amount, change_amount, is_simulated, status, actor_id, idempotency_key)
@@ -2716,7 +2850,40 @@ pub async fn sales_add_payment(
     .bind(user.id)
     .bind(&idem)
     .execute(&mut *tx)
-    .await?;
+    .await;
+    if let Err(e) = ins {
+        if is_unique_violation(&e) && !idem.is_empty() {
+            let _ = tx.rollback().await;
+            #[allow(clippy::type_complexity)]
+            let existing: Option<(Option<Uuid>, String, Decimal, Decimal)> = sqlx::query_as(
+                "SELECT sale_id, method, amount, tendered_amount FROM mise_pos_payments
+                 WHERE organization_id=$1 AND idempotency_key=$2 LIMIT 1",
+            )
+            .bind(org_id)
+            .bind(&idem)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some((esale, emethod, eamt, etend)) = existing {
+                if esale != Some(sale_id)
+                    || emethod != method
+                    || q2(eamt) != amount
+                    || q2(etend) != tendered
+                {
+                    return Err(AppError::Conflict(format!(
+                        "Idempotency key '{idem}' was already used for a different payment."
+                    )));
+                }
+                return Ok((
+                    StatusCode::OK,
+                    Json(fetch_sale_dto(&state.pool, sale_id, inc_cost).await?),
+                ));
+            }
+            return Err(AppError::Conflict(format!(
+                "Idempotency key '{idem}' conflict while recording payment."
+            )));
+        }
+        return Err(e.into());
+    }
 
     let new_cash = if method == "cash" {
         q2(paid_cash + amount)
@@ -2875,7 +3042,7 @@ pub async fn sales_cancel(
     .await?
     .rows_affected();
 
-    sqlx::query(
+    let upd = sqlx::query(
         "UPDATE mise_pos_sales
          SET status='cancelled', cancelled_at=$1, cancelled_by_id=$2, cancel_reason=$3,
              cancel_idempotency_key=$4, updated_at=$1
@@ -2887,7 +3054,16 @@ pub async fn sales_cancel(
     .bind(&idem)
     .bind(sale_id)
     .execute(&mut *tx)
-    .await?;
+    .await;
+    if let Err(e) = upd {
+        if is_unique_violation(&e) && !idem.is_empty() {
+            let _ = tx.rollback().await;
+            return Err(AppError::Conflict(format!(
+                "Idempotency key '{idem}' was already used to cancel another sale."
+            )));
+        }
+        return Err(e.into());
+    }
 
     record_audit_event_tx(
         &mut tx,
@@ -3149,7 +3325,7 @@ pub async fn sales_refund_create(
     let now = Utc::now();
     let mut est_total = ZERO;
 
-    sqlx::query(
+    let ins = sqlx::query(
         "INSERT INTO mise_pos_refunds
          (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, shift_id,
           original_sale_id, number, status, currency, refund_method, reason, requested_by_id,
@@ -3171,7 +3347,47 @@ pub async fn sales_refund_create(
     .bind(user.id)
     .bind(&idem)
     .execute(&mut *tx)
-    .await?;
+    .await;
+    if let Err(e) = ins {
+        if is_unique_violation(&e) && !idem.is_empty() {
+            let _ = tx.rollback().await;
+            let existing: Option<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
+                "SELECT id, original_sale_id, shift_id, refund_method FROM mise_pos_refunds
+                 WHERE organization_id=$1 AND idempotency_key=$2 LIMIT 1",
+            )
+            .bind(org_id)
+            .bind(&idem)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some((eid, esale, eshift, emeth)) = existing {
+                let ex_lines: Vec<(Uuid, Decimal)> = sqlx::query_as(
+                    "SELECT sale_line_id, qty FROM mise_pos_refund_lines WHERE refund_id=$1 ORDER BY sale_line_id ASC",
+                )
+                .bind(eid)
+                .fetch_all(&state.pool)
+                .await?;
+                let req_lines: Vec<(Uuid, Decimal)> =
+                    merged.iter().map(|(k, v)| (*k, *v)).collect();
+                if esale != sale_id
+                    || eshift != shift_id
+                    || emeth != method
+                    || ex_lines != req_lines
+                {
+                    return Err(AppError::Conflict(format!(
+                        "Idempotency key '{idem}' was already used for a different refund."
+                    )));
+                }
+                return Ok((
+                    StatusCode::OK,
+                    Json(fetch_refund_dto(&state.pool, eid, inc_cost).await?),
+                ));
+            }
+            return Err(AppError::Conflict(format!(
+                "Idempotency key '{idem}' conflict while creating refund."
+            )));
+        }
+        return Err(e.into());
+    }
 
     for (sale_line_id, req_qty) in &merged {
         #[allow(clippy::type_complexity)]

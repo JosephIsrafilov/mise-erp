@@ -551,6 +551,7 @@
     "SHIFTS_SUBTITLE": "Açıq və bağlı növbələr, nağd sayım və fərqlər.",
     "NO_OPEN_SHIFT_REFUND": "Qaytarma üçün əvvəlcə bu filialda növbə açın.",
     "CLOSE_CONFIRM": "Növbənin bağlanmasını təsdiqlə",
+    "CLOSE_OPEN_DRAFTS_WARN": "Açıq qaralama qəbzlər: {{count}}. Növbəni bağlamazdan əvvəl bitirin və ya ləğv edin.",
     "CLOSE_UNSETTLED_WARN": "Tamamlanmamış ödənişlər: {{count}}. Bağlamazdan əvvəl bitirin və ya ləğv edin.",
     "EMPTY_RECEIPTS": "Hələ çek yoxdur.",
     "EMPTY_REFUNDS": "Hələ qaytarma yoxdur.",

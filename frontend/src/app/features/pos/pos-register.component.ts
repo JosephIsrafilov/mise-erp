@@ -461,6 +461,11 @@ function centsToStr(c: bigint): string {
                 <svg lucideX [size]="16"></svg>
               </button>
             </div>
+            @if ((sh.open_draft_sales_count ?? 0) > 0) {
+              <div class="mise-alert mise-alert-warning" data-testid="pos-close-drafts-warn">
+                {{ 'POS.CLOSE_OPEN_DRAFTS_WARN' | translate: { count: sh.open_draft_sales_count } }}
+              </div>
+            }
             @if (sh.unsettled_sales_count > 0) {
               <div class="mise-alert mise-alert-warning">
                 {{ 'POS.CLOSE_UNSETTLED_WARN' | translate: { count: sh.unsettled_sales_count } }}
@@ -756,7 +761,21 @@ export class PosRegisterComponent implements OnDestroy {
         this.loadCatalog();
       },
       error: (err) => {
-        this.errorMsg.set(this.msg(err));
+        const body = (err as { error?: { code?: string; open_draft_sales_count?: number } })?.error;
+        if (body?.code === 'open_draft_sales') {
+          this.refreshActiveShift();
+          const count = body.open_draft_sales_count ?? 1;
+          const lang = this.i18n.currentLang();
+          this.errorMsg.set(
+            lang === 'az'
+              ? `Açıq qaralama qəbzlər: ${count}. Növbəni bağlamazdan əvvəl bitirin və ya ləğv edin.`
+              : lang === 'en'
+                ? `Open draft sales: ${count}. Complete or cancel them before closing the shift.`
+                : `Открытых черновиков чеков: ${count}. Завершите или отмените их перед закрытием смены.`
+          );
+        } else {
+          this.errorMsg.set(this.msg(err));
+        }
         this.busy.set(false);
       },
     });
