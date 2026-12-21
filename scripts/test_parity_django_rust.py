@@ -422,10 +422,14 @@ def run_suite(django_url: str, rust_url: str, *, allow_mutations: bool) -> None:
             assert sc == 201, (label, sc, prod)
             var_id = prod["variants"][0]["id"]
             bc_code = f"2999{tag}1"
-            sc, _ = http_req(base, "POST", f"/api/v1/catalog/products/{prod['id']}/barcodes/", token=tok, body={
-                "variant": var_id, "code": bc_code, "barcode_type": "custom", "is_primary": True,
+            sc_bad_bc, _ = http_req(base, "POST", f"/api/v1/catalog/products/{prod['id']}/barcodes/", token=tok, body={
+                "variant": var_id, "code": f"{bc_code}X", "barcode_type": "custom", "is_primary": False,
             })
-            assert sc == 201, (label, sc)
+            assert sc_bad_bc == 400, (label, "invalid barcode_type must return 400", sc_bad_bc)
+            sc, bc_body = http_req(base, "POST", f"/api/v1/catalog/products/{prod['id']}/barcodes/", token=tok, body={
+                "variant": var_id, "code": bc_code, "barcode_type": "internal", "is_primary": True,
+            })
+            assert sc == 201, (label, sc, bc_body)
 
             # Batched variants/search endpoint parity (by barcode + SKU + empty)
             sc, v_bc = http_req(base, "GET", f"/api/v1/catalog/variants/search/?company_id={comp_id}&search={bc_code}", token=tok)
