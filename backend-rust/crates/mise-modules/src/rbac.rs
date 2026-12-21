@@ -393,7 +393,7 @@ pub async fn dashboard_summary(
     }
 
     let pos_period = q.period.as_deref().unwrap_or("today");
-    let can_view_pos_reports = perms.contains("finance.view_reports") || perms.contains("pos.sell");
+    let can_view_pos_reports = perms.contains("finance.view_reports");
     let pos_summary = if can_view_pos_reports {
         let include_profit = financial_access;
         Some(

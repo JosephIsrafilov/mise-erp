@@ -227,6 +227,6 @@ export interface PosAnalyticsSummary {
   cost_basis?: string;
   gross_profit?: string;
   gross_margin_percent?: string | null;
-  net_profit: null;
+  net_profit?: null;
   shifts: PosShiftMini[];
 }

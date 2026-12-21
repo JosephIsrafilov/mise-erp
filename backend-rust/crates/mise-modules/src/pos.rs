@@ -3538,13 +3538,13 @@ pub async fn fetch_branch_pos_analytics(
         "open_shifts_count": open_shifts_count,
         "pending_refunds_count": pending_refunds_count,
         "cash_discrepancies_total": fmt2(cash_discrepancies_total),
-        "net_profit": null,
         "shifts": shifts,
     });
     if include_profit {
         out["cost_basis"] = json!(fmt2(net_cogs));
         out["gross_profit"] = json!(fmt2(gross_profit));
         out["gross_margin_percent"] = json!(gross_margin_pct);
+        out["net_profit"] = Value::Null;
     }
     Ok(out)
 }
