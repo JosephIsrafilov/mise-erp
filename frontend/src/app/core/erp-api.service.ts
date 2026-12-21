@@ -8,6 +8,7 @@ import {
   CatalogCategory,
   GoodsReceipt,
   InventoryCount,
+  InventoryCountSnapshot,
   PaginatedResponse,
   PriceHistoryItem,
   PriceList,
@@ -293,6 +294,10 @@ export class ErpApiService {
     return this.http.get<InventoryCount[]>('/api/v1/inventory/counts/', {
       params: this.params({ branch_id: branchId }),
     });
+  }
+
+  createCountSnapshot(payload: { warehouse: string; location?: string; variant_ids?: string[]; notes?: string }): Observable<InventoryCountSnapshot> {
+    return this.http.post<InventoryCountSnapshot>('/api/v1/inventory/counts/snapshot/', payload);
   }
 
   createCount(payload: Record<string, unknown>): Observable<InventoryCount> {

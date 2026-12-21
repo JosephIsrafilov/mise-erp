@@ -113,7 +113,7 @@ def _seed_picker_fixtures(api_url: str, owner_pw: str) -> dict:
         "variant": dp2["variants"][0]["id"], "code": bc_exact, "barcode_type": "internal", "is_primary": True,
     })
     return {
-        "bulk_name": bulk_name, "first_sku": p55["variants"][0]["sku"],
+        "bulk_name": bulk_name, "first_sku": p55["variants"][0]["sku"], "first_var_id": first_var,
         "dup_name": dup_name, "dup_sku_a": dp1["variants"][0]["sku"], "dup_sku_b": dp2["variants"][0]["sku"],
         "exact_barcode": bc_exact, "wh1": wh1, "wh2": wh2, "b_main_id": b_main["id"],
         "token": tok,
@@ -384,7 +384,37 @@ def main() -> int:
         page.screenshot(path=str(shot_dir / "dashboard_390_ret_main.png"), full_page=True)
         print("  [PASS] 390 mobile dashboard exact same company/branch/value")
 
-        # 7. Cashier must NOT see audit-panel
+        # 7. Snapshot-based inventory count browser workflow (03.5):
+        #    Capture snapshot (10) -> sell/issue 2 while drawer open (now 8) -> submit 10 -> post -> 409 stale banner, stock stays 8!
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.get_by_test_id("nav-inv-counts").click()
+        page.get_by_test_id("ops-create-btn").wait_for(state="visible", timeout=10000)
+        page.get_by_test_id("ops-create-btn").click()
+        page.get_by_test_id("cnt-snapshot-ready").wait_for(state="visible", timeout=10000)
+        # Issue 2 units of first_sku (stock 11 -> 9) while the count form is open after snapshot!
+        _api(args.api_url, "POST", "/api/v1/inventory/issue/", token=fx["token"], body={
+            "warehouse": fx["wh1"], "variant": fx["first_var_id"], "qty": "2",
+        })
+        page.get_by_test_id("variant-picker-input").fill(fx["first_sku"])
+        page.get_by_test_id(f"variant-option-{fx['first_sku']}").wait_for(state="visible", timeout=10000)
+        page.get_by_test_id(f"variant-option-{fx['first_sku']}").click()
+        page.locator("#cnt-qty").fill("11")
+        page.locator("#cnt-notes").fill("Stale browser test")
+        suppress_5xx = False
+        page.get_by_test_id("ops-save-btn").click()
+        page.get_by_test_id("counts-table").wait_for(state="visible", timeout=10000)
+        stale_row = page.locator("tr", has_text="Stale browser test").first
+        stale_row.wait_for(state="visible", timeout=10000)
+        stale_row.locator("button").first.click()
+        suppress_5xx = True
+        page.locator("[data-testid='confirm-modal'] button.mise-btn-primary, .mise-modal-foot button.mise-btn-primary, button:has-text('Провести сверку')").first.click()
+        page.locator(".mise-alert-danger").wait_for(state="visible", timeout=10000)
+        suppress_5xx = False
+        bal_chk = _api(args.api_url, "GET", f"/api/v1/inventory/balances/?warehouse_id={fx['wh1']}&location_type=main&variant_ids={fx['first_var_id']}", token=fx["token"])
+        assert Decimal(bal_chk["results"][0]["on_hand_qty"]) == Decimal("9.0000"), bal_chk
+        print("  [PASS] Snapshot inventory count rejects stale movement in browser (stock stayed 9, not 11)")
+
+        # 8. Cashier must NOT see audit-panel
         page.set_viewport_size({"width": 1440, "height": 900})
         page.get_by_test_id("logout-btn").click()
         page.get_by_test_id("login-email").wait_for(state="visible", timeout=10000)

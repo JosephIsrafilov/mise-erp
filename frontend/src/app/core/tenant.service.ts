@@ -19,6 +19,8 @@ const BRANCH_KEY = 'mise_branch_id';
 export class TenantService {
   private readonly http = inject(HttpClient);
   private readonly guards = new Set<BranchSwitchGuard>();
+  /** Monotonic epoch incremented on reset() and every loadContext() call to drop stale responses. */
+  private contextEpoch = 0;
 
   readonly loaded = signal(false);
   readonly organizations = signal<Organization[]>([]);
@@ -88,8 +90,10 @@ export class TenantService {
   }
 
   loadContext(): Observable<TenantContextResponse> {
+    const epoch = ++this.contextEpoch;
     return this.http.get<TenantContextResponse>('/api/v1/tenancy/context/').pipe(
       tap((ctx) => {
+        if (epoch !== this.contextEpoch) return;
         this.organizations.set(ctx.organizations);
         this.companies.set(ctx.companies);
         this.branches.set(ctx.branches);
@@ -100,6 +104,9 @@ export class TenantService {
         if (validCompany) {
           this.selectedCompanyId.set(validCompany.id);
           localStorage.setItem(COMPANY_KEY, validCompany.id);
+        } else {
+          this.selectedCompanyId.set('');
+          localStorage.removeItem(COMPANY_KEY);
         }
 
         const companyBranches = ctx.branches.filter(
@@ -110,7 +117,11 @@ export class TenantService {
         if (validBranch) {
           this.selectedBranchId.set(validBranch.id);
           localStorage.setItem(BRANCH_KEY, validBranch.id);
+        } else {
+          this.selectedBranchId.set('');
+          localStorage.removeItem(BRANCH_KEY);
         }
+        this.scopeVersion.update((v) => v + 1);
         this.loaded.set(true);
       })
     );
@@ -153,6 +164,7 @@ export class TenantService {
   }
 
   reset(): void {
+    this.contextEpoch += 1;
     this.guards.clear();
     this.loaded.set(false);
     this.organizations.set([]);

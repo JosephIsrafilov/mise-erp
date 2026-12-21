@@ -1,5 +1,7 @@
 # Результаты Спринта 03 — Product Catalog & Inventory Core
 
+> **Историческая справка (Sprint 03.5):** отчёт описывает раннюю реализацию на Django 5.2 (код сохранён в Git до `797dc16`). Актуальный сервер — **Rust (`backend-rust/`)**, см. [SPRINT_03_5_RESULTS.md](SPRINT_03_5_RESULTS.md).
+
 Дата: `2026-12-21`  
 Ветка: `feat/mise-catalog-inventory` (от коммита `5f7b2ac`, `feat/mise-independent-core`)  
 Связанные документы: [CATALOG_ARCHITECTURE.md](CATALOG_ARCHITECTURE.md), [INVENTORY_ARCHITECTURE.md](INVENTORY_ARCHITECTURE.md), [FIFO_COSTING.md](FIFO_COSTING.md), [ROADMAP.md](ROADMAP.md), [ARCHITECTURE.md](ARCHITECTURE.md), [SPRINT_02_RESULTS.md](SPRINT_02_RESULTS.md)

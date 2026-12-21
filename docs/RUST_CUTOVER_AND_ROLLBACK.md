@@ -1,96 +1,105 @@
-# Mise — Rust Cutover & Rollback Plan
+# Mise — Rust Cutover, Migration, Backup & Rollback Guide
 
-> Status: Prepared during Sprint 03.2 (`feat/rust-backend-migration`).  
-> Do **not** cut over production traffic until parity tests, DB adoption verification, Playwright E2E, and PR review are complete.
+> **Sprint 03.5 Update:** Mise now runs exclusively on **Rust (Axum + Tokio + SQLx + PostgreSQL 16)**. Django (`backend/`) has been retired from active code, containers, and CI (preserved in Git history up to `797dc16` / `6ca46a3`). Never attach Django to a database migrated beyond `0001_baseline_schema.sql`.
 
 ## Core Rule: Single Schema Owner at Any Time
 
-Django (`backend/`) and Rust (`backend-rust/`) must **never** simultaneously apply DDL migrations or write concurrent business operations against the same PostgreSQL database.
+At any point in time, **exactly one** runtime/migrator owns a PostgreSQL database. Before starting `mise-rust-backend` after a fresh install or upgrade, always run `mise-admin migrate`.
 
-At every moment, exactly **one** backend owns a database instance:
+## Three Supported Database Paths
 
-- **Before cutover:** Django owns `mise_core` (`mise_core_pgdata`); Rust owns isolated `mise_rust` (`mise_rust_pgdata`).
-- **During cutover:** Django stops accepting writes, a final backup is taken, Rust adopts the schema via `mise-admin adopt-django-schema`, and Rust becomes the sole owner.
-- **After cutover:** Django remains available as a cold rollback target on its frozen backup or separate copy.
+| Path | Starting State | Required Command Sequence | Notes |
+| --- | --- | --- | --- |
+| **1. Fresh empty DB** | Empty PostgreSQL 16 DB | `mise-admin migrate` → *(optional dev/demo: `seed-demo` + `seed-catalog`)* → `mise-admin verify` | Do **not** run `adopt-django-schema`. Normal server startup never auto-seeds demo data. |
+| **2. Existing Rust DB upgrade (`0001` → latest)** | DB with `_sqlx_migrations` at version `1` | Binary backup → `mise-admin migrate` → `mise-admin verify` → `mise-admin transit-exceptions` | Applies `0002` (`movement_version`, `counted_at`, `source_line_id` index), `0003` (`pg_trgm` + btree search indexes), `0004` (`mise_inventory_count_snapshots`). Re-running `migrate` is a no-op. |
+| **3. Legacy Django DB cutover** | Frozen Django `mise_core` DB (`59a39e9`/`29f0b77`) | Binary `pg_dump` → restore into target empty DB → **`mise-admin adopt-django-schema` → `mise-admin migrate` → `mise-admin verify` → `mise-admin transit-exceptions`** | `adopt-django-schema` records **only** version `1` (`0001_baseline_schema.sql`). **`mise-admin migrate` is mandatory** to create `0002`, `0003`, `0004` columns, tables, `pg_trgm`, and indexes. |
 
----
+### Meaning of `mise-admin transit-exceptions`
 
-## Pre-Cutover Checklist
-
-1. All parity tests pass (`python scripts/test_parity_django_rust.py`) against identical seeded DB copies.
-2. Copy-of-existing-Django-DB adoption verified cleanly on a disposable DB:
-   - `pg_dump` -> `pg_restore`/`psql` into disposable DB
-   - `mise-admin adopt-django-schema`
-   - `mise-admin verify` (0 negative stock, 0 FIFO drift, 0 balance drift)
-   - Login succeeds with existing Django `pbkdf2_sha256` user hashes.
-3. Sprint 02 & Sprint 03 Playwright E2E pass sequentially against both Django (`:4200`) and Rust (`:4300`).
-4. `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo build --release` succeed in CI.
-5. `docs/PERFORMANCE_COMPARISON.md` reviewed for any latency/memory regressions.
+Reports open `in_transit` transfer lines whose transit batches cannot be matched unambiguously to `(source_doc_type='stock_transfer', source_doc_id, source_line_id)`:
+- `missing_transit_location` — transfer has no `transit_location_id`.
+- `exact_line_qty_mismatch` — linked transit batches do not sum to the transfer line quantity.
+- `ambiguous_legacy_multi_line_same_variant` — legacy pre-`0002` transfer has multiple lines for the same variant without `source_line_id`; **must be resolved manually**, never auto-substituted by SKU.
+- `legacy_qty_mismatch` — single-line legacy transfer exists but total unlinked qty differs.
+- `missing_transit_batches` — no remaining batches found in the transit zone.
 
 ---
 
-## Cutover Procedure (Zero-Data-Loss Sequence)
+## Verified PowerShell Binary Dump & Restore Procedure (Windows 5.1+ Safe)
 
-1. **Freeze writes** on Django (`mise-backend` stopped or placed behind maintenance response):
-   ```powershell
-   docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env stop mise-backend
-   ```
-2. **Create verified backup** (keep outside Git — never commit dumps!):
-   ```powershell
-   docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env exec -T mise-db `
-     pg_dump -U mise -d mise_core --format=custom > backup_pre_rust_cutover.dump
-   ```
-3. **Restore backup into target Rust PostgreSQL database** (or adopt in-place only if approved and verified):
-   ```powershell
-   docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env exec -T mise-rust-db `
-     pg_restore -U mise -d mise_rust --clean --if-exists < backup_pre_rust_cutover.dump
-   ```
-4. **Transfer schema ownership to SQLx** (records baseline migration version `1` without re-running DDL):
-   ```powershell
-   docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend `
-     mise-admin adopt-django-schema
-   ```
-5. **Run integrity checks**:
-   ```powershell
-   docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend `
-     mise-admin verify
-   ```
-6. **Start Rust backend & frontend** and verify `/api/v1/health/` and `/api/v1/ready/`:
-   ```powershell
-   docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env up -d
-   ```
-7. **Smoke-test critical flows**: login with existing password, tenant/branch switch, catalog B1/B2 stock scope, dashboard summary, read-only inventory balance check.
-8. **Switch reverse proxy / DNS** (in future deployed environments) from Django upstream to Rust upstream. Keep `mise-backend` stopped and `backup_pre_rust_cutover.dump` retained.
+> **IMPORTANT:** Do **not** use `<` or `>` shell redirection for binary `.dump` files in PowerShell 5.1 — PowerShell corrupts binary streams (encoding/CRLF). Always write inside the container and copy with `docker cp`.
 
----
+### A. Cutover from a Legacy Django DB (use isolated project/DB names to test first!)
 
-## Rollback Procedure
+```powershell
+# 1. Freeze Django writes (if legacy stack is still running)
+docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env stop mise-backend
 
-### Case A — Immediate Rollback (No New Business Writes on Rust)
+# 2. Binary custom-format dump inside DB container, then copy out (NEVER commit .dump files!)
+docker exec mise-core-mise-db-1 pg_dump -U mise -d mise_core -Fc -f /tmp/mise_pre_rust.dump
+docker cp mise-core-mise-db-1:/tmp/mise_pre_rust.dump .\mise_pre_rust.dump
+docker exec mise-core-mise-db-1 rm -f /tmp/mise_pre_rust.dump
 
-1. Stop `mise-rust-backend`.
-2. Restart Django `mise-backend` pointing at the untouched `mise_core` database (and switch proxy back to `:8000` / `:4200`).
-3. Verify `/api/v1/health/` and confirm counts/balances match `backup_pre_rust_cutover.dump`.
+# 3. Copy dump into target Rust DB container and restore into an EMPTY target database
+docker cp .\mise_pre_rust.dump mise-rust-mise-rust-db-1:/tmp/mise_pre_rust.dump
+docker exec mise-rust-mise-rust-db-1 pg_restore -U mise -d mise_rust --no-owner --no-privileges /tmp/mise_pre_rust.dump
+docker exec mise-rust-mise-rust-db-1 rm -f /tmp/mise_pre_rust.dump
 
-### Case B — Rollback AFTER New Business Writes Occurred on Rust
+# 4. Transfer ownership -> apply 0002/0003/0004 -> verify ledger & transit!
+docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin adopt-django-schema
+docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin migrate
+docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin verify
+docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin transit-exceptions
 
-> **WARNING:** Do **not** blindly switch Django back to the pre-cutover snapshot — that would silently lose orders, receipts, movements, reservations, and audit events recorded on Rust after cutover.
+# 5. Start Rust backend & frontend, verify /api/v1/health/ and /api/v1/ready/
+docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env up -d
+```
 
-Choose one of:
+### B. Backup & Restore of an Evolved Rust Database (`0004+`)
 
-1. **Compatible in-place return (only if zero new SQLx DDL migrations ran beyond `0001_baseline_schema.sql`):**
-   - Stop `mise-rust-backend`.
-   - Take a fresh `pg_dump` of `mise_rust`.
-   - Restore into a verified staging DB first and run Django `python manage.py check` + `python manage.py migrate --check` + `pytest`.
-   - Verify password hashes (`mise_core::password` emits Django-compatible `pbkdf2_sha256` format) and stock ledger parity.
-   - Only after verification, start Django against that database and keep Rust stopped.
-2. **If new SQLx DDL migrations already ran:**
-   - Do **not** attach Django to the evolved schema without a dedicated reverse migration plan.
-   - Fix forward in Rust, or export/reconcile post-cutover delta documents explicitly before reverting.
+```powershell
+# Backup
+docker exec <rust-db-container> pg_dump -U mise -d mise_rust -Fc -f /tmp/mise_rust_backup.dump
+docker cp <rust-db-container>:/tmp/mise_rust_backup.dump .\mise_rust_backup.dump
+docker exec <rust-db-container> rm -f /tmp/mise_rust_backup.dump
+
+# Restore into a brand-new empty DB and verify
+docker exec <target-db-container> psql -U mise -d postgres -c "CREATE DATABASE mise_rust_restored;"
+docker cp .\mise_rust_backup.dump <target-db-container>:/tmp/mise_rust_backup.dump
+docker exec <target-db-container> pg_restore -U mise -d mise_rust_restored --no-owner --no-privileges /tmp/mise_rust_backup.dump
+docker exec <target-db-container> rm -f /tmp/mise_rust_backup.dump
+# Then run mise-admin migrate (no-op check) -> mise-admin verify -> mise-admin transit-exceptions
+```
 
 ---
 
-## What Remains Untouched
+## Verification Checklist After Cutover or Restore
 
-- Odoo 19 Baseline (`infra/compose.baseline.yaml`, `mise-baseline`) is completely isolated and unaffected by cutover or rollback.
-- Django codebase (`backend/`) remains in the repository for comparison and emergency rollback until a future release formally retires it.
+1. Users can log in with existing Django `pbkdf2_sha256` passwords (`mise_core::password` verifies & preserves compatibility).
+2. Organizations, companies, branches, warehouses, roles, and memberships match row counts pre- vs post-cutover.
+3. `mise_stock_balances`, FIFO `mise_stock_batches`, active `mise_stock_reservations`, open `in_transit` transfers, open `mise_inventory_counts`, and `mise_audit_logs` counts and totals match.
+4. Schema check confirms `_sqlx_migrations` versions `1, 2, 3, 4` (`success=true`), `pg_trgm` extension installed, `mise_stock_balances.movement_version`, `mise_inventory_counts.snapshot_id`, `mise_inventory_count_snapshots`, and `idx_batch_source_doc_active` present.
+5. Note: pre-`0004` draft `mise_inventory_counts` rows (`snapshot_id IS NULL`) are intentionally rejected on `post` with `409 stale_inventory_count` (`reason: "legacy_draft_no_snapshot"`) so ambiguous drafts must be recounted against a trusted server snapshot.
+
+---
+
+## Rollback Policy & Schema Compatibility
+
+| Target Version | Compatible Schema | Allowed? |
+| --- | --- | --- |
+| Rust `0.3.5` (this release) | `_sqlx_migrations` `1..4` (runs `migrate` cleanly from `1..3`) | ✅ |
+| Rust `0.3.4` (`451ab28` / `6ca46a3`) | `_sqlx_migrations` `1..3` | ⚠️ Only before `0004` runs |
+| Legacy Django (`797dc16` / `29f0b77`) | `0001` only (pre-`0002`) | ❌ **Never** attach to `0002+` |
+
+### Safe Rollback Rules
+
+- **Never** silently replace a live DB with an older dump after new business writes occurred — that loses receipts, sales, movements, and audit logs.
+- **Stop writes first** (`docker compose ... stop mise-rust-backend`).
+- **Preserve the current DB** with a binary `pg_dump -Fc` before touching anything.
+- **Reconcile delta operations** (receipts, issues, transfers, adjustments, counts, POS sales/refunds, audit events) created since the backup timestamp.
+- **Fix forward in Rust** whenever `_sqlx_migrations` is at `0002+`. Do not start Django against an evolved Rust schema.
+- Odoo 19 Baseline (`compose.yaml`, `mise-baseline`) remains completely isolated and unaffected.
+
+## Measured Verification (Sprint 03.5)
+
+See [SPRINT_03_5_RESULTS.md](SPRINT_03_5_RESULTS.md) for the executed three-path verification outputs, backup/restore wall time, and row-count reconciliation.

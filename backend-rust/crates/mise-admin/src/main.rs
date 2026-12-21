@@ -167,6 +167,7 @@ async fn adopt_django_schema(pool: &PgPool) -> anyhow::Result<()> {
         "Adopted Django schema as SQLx migration version={} ({}) — tables={}, fks={}, indexes={}, checks={}",
         first.version, first.description, REQUIRED_TABLES.len(), fk_count, idx_count, chk_count
     );
+    println!("Next required steps: mise-admin migrate -> mise-admin verify -> mise-admin transit-exceptions");
     Ok(())
 }
 
@@ -1425,6 +1426,34 @@ async fn seed_catalog(pool: &PgPool) -> anyhow::Result<()> {
             .bind(c_casp)
             .fetch_one(&mut *tx)
             .await?;
+
+    // Idempotent price lists (parity with Django seed_mise_catalog: retail-azn, wholesale-azn)
+    let pl_now = Utc::now();
+    sqlx::query(
+        "INSERT INTO mise_price_lists
+         (id, created_at, updated_at, organization_id, company_id, branch_id, code, name, currency, is_default, is_active)
+         VALUES ($1,$2,$2,$3,$4,NULL,'retail-azn','Розничный AZN','AZN',true,true)
+         ON CONFLICT (company_id, code) DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(pl_now)
+    .bind(o_mise)
+    .bind(c_ret)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO mise_price_lists
+         (id, created_at, updated_at, organization_id, company_id, branch_id, code, name, currency, is_default, is_active)
+         VALUES ($1,$2,$2,$3,$4,$5,'wholesale-azn','Оптовый AZN (от 5 шт)','AZN',false,true)
+         ON CONFLICT (company_id, code) DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(pl_now)
+    .bind(o_mise)
+    .bind(c_ret)
+    .bind(b_ret_main)
+    .execute(&mut *tx)
+    .await?;
 
     let wh_ret_1 = get_or_create_wh(
         &mut tx,

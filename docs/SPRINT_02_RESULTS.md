@@ -1,5 +1,7 @@
 # Результаты Спринта 02 — Mise Independent Core
 
+> **Историческая справка (Sprint 03.5):** отчёт описывает раннюю реализацию на Django 5.2 (код сохранён в Git до `797dc16`). Актуальный сервер — **Rust (`backend-rust/`)**, см. [SPRINT_03_5_RESULTS.md](SPRINT_03_5_RESULTS.md).
+
 Дата: `2026-12-21`  
 Ветка: `feat/mise-independent-core` (от коммита `7642f37`, `feat/odoo-baseline`)  
 Связанные документы: [ARCHITECTURE.md](ARCHITECTURE.md), [ODOO_EXIT_STRATEGY.md](ODOO_EXIT_STRATEGY.md), [ROADMAP.md](ROADMAP.md), [BASELINE_RESULTS.md](BASELINE_RESULTS.md)

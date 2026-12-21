@@ -9,6 +9,7 @@ import { ErpApiService } from '../../core/erp-api.service';
 import {
   GoodsReceipt,
   InventoryCount,
+  InventoryCountSnapshot,
   StockAdjustment,
   StockMovement,
   StockTransfer,
@@ -570,9 +571,24 @@ interface PendingConfirm {
               </div>
             } @else if (tab() === 'counts') {
               <div class="erp-form-grid">
+                <div class="full">
+                  @if (countSnapshotLoading()) {
+                    <div class="mise-alert mise-alert-info" data-testid="cnt-snapshot-loading">{{ 'INV.SNAP_CAPTURING' | translate }}</div>
+                  } @else if (countSnapshotError()) {
+                    <div class="mise-alert mise-alert-danger" data-testid="cnt-snapshot-error">
+                      <span>{{ countSnapshotError() }}</span>
+                      <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" data-testid="cnt-snapshot-retry" (click)="captureCountSnapshot()">{{ 'COMMON.RETRY' | translate }}</button>
+                    </div>
+                  } @else if (countSnapshot(); as snap) {
+                    <div class="mise-alert mise-alert-info" data-testid="cnt-snapshot-ready">
+                      <span>{{ 'INV.SNAP_READY' | translate }} <strong class="tabular">{{ dateTime(snap.captured_at) }}</strong> ({{ snap.location_code }} · {{ snap.lines_count }})</span>
+                      <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" data-testid="cnt-snapshot-refresh" (click)="captureCountSnapshot()">{{ 'INV.SNAP_REFRESH' | translate }}</button>
+                    </div>
+                  }
+                </div>
                 <div>
                   <label class="mise-label" for="cnt-wh">{{ 'INV.FIELD_WAREHOUSE' | translate }}</label>
-                  <select id="cnt-wh" class="mise-select" [(ngModel)]="cntForm.warehouse">
+                  <select id="cnt-wh" class="mise-select" [(ngModel)]="cntForm.warehouse" (ngModelChange)="onCountWarehouseChange()">
                     @for (w of tenant.activeBranch()?.warehouses || []; track w.id) {
                       <option [value]="w.id">{{ w.name }}</option>
                     }
@@ -622,7 +638,7 @@ interface PendingConfirm {
             <button
               type="button"
               class="mise-btn mise-btn-primary erp-btn-sm"
-              [disabled]="submitting() || (tab() === 'transfers' && companyWarehouses().length < 2)"
+              [disabled]="submitting() || (tab() === 'transfers' && companyWarehouses().length < 2) || (tab() === 'counts' && (!countSnapshot() || countSnapshotLoading()))"
               (click)="saveDoc()"
               data-testid="ops-save-btn"
             >
@@ -689,6 +705,10 @@ export class InventoryOpsComponent implements OnDestroy {
   trfForm = { source_warehouse: '', dest_warehouse: '', qty: '1', use_in_transit: false, notes: '' };
   adjForm = { warehouse: '', reason: 'write_off', qty: '1', notes: '' };
   cntForm = { warehouse: '', counted_qty: '0', notes: '' };
+  readonly countSnapshot = signal<InventoryCountSnapshot | null>(null);
+  readonly countSnapshotLoading = signal(false);
+  readonly countSnapshotError = signal('');
+  private snapSeq = 0;
 
   private lastOpener: HTMLElement | null = null;
   private reqSeq = 0;
@@ -761,7 +781,43 @@ export class InventoryOpsComponent implements OnDestroy {
     this.selectedVariant.set(null);
     this.drawerError.set('');
     this.fieldErrors.set({});
+    this.countSnapshot.set(null);
+    this.countSnapshotError.set('');
     this.drawerOpen.set(true);
+    if (this.tab() === 'counts') {
+      this.captureCountSnapshot();
+    }
+  }
+
+  onCountWarehouseChange(): void {
+    this.selectedVariant.set(null);
+    this.captureCountSnapshot();
+  }
+
+  captureCountSnapshot(): void {
+    const wh = this.cntForm.warehouse;
+    if (!wh) {
+      this.countSnapshot.set(null);
+      return;
+    }
+    const seq = ++this.snapSeq;
+    this.countSnapshotLoading.set(true);
+    this.countSnapshotError.set('');
+    this.countSnapshot.set(null);
+    this.erp.createCountSnapshot({ warehouse: wh }).subscribe({
+      next: (snap) => {
+        if (seq !== this.snapSeq) return;
+        this.countSnapshot.set(snap);
+        this.countSnapshotLoading.set(false);
+      },
+      error: (err) => {
+        if (seq !== this.snapSeq) return;
+        this.countSnapshotLoading.set(false);
+        this.countSnapshotError.set(
+          parseApiError(err, this.translate.instant('INV.SNAP_ERROR'), 'Нет связи с сервером.').message
+        );
+      },
+    });
   }
 
   closeDrawer(): void {
@@ -787,12 +843,12 @@ export class InventoryOpsComponent implements OnDestroy {
     });
   }
 
-  reload(): void {
+  reload(preserveError = false): void {
     const branch = this.tenant.activeBranch();
     const company = this.tenant.activeCompany();
     if (!branch || !company) return;
     const seq = ++this.reqSeq;
-    this.errorMsg.set('');
+    if (!preserveError) this.errorMsg.set('');
 
     this.erp
       .getMovements({ branch_id: branch.id, movement_type: this.movType, search: this.search, page_size: 40 })
@@ -895,6 +951,11 @@ export class InventoryOpsComponent implements OnDestroy {
         lines: [{ variant: opt!.variantId, qty: qtyNorm }],
       });
     } else {
+      const snap = this.countSnapshot();
+      if (!snap) {
+        this.drawerError.set(this.translate.instant('INV.SNAP_REQUIRED'));
+        return;
+      }
       const qtyNorm = String(this.cntForm.counted_qty).trim().replace(',', '.');
       if (!qtyNorm || compareDecimal(qtyNorm, '0') < 0) {
         errs['qty'] = l === 'az' ? 'Faktiki miqdar mənfi ola bilməz.' : l === 'en' ? 'Counted quantity cannot be negative.' : 'Фактическое количество не может быть отрицательным.';
@@ -905,6 +966,7 @@ export class InventoryOpsComponent implements OnDestroy {
       }
       req = this.erp.createCount({
         warehouse: this.cntForm.warehouse,
+        snapshot_id: snap.id,
         notes: this.cntForm.notes,
         lines: [{ variant: opt!.variantId, counted_qty: qtyNorm }],
       });
@@ -1013,6 +1075,16 @@ export class InventoryOpsComponent implements OnDestroy {
       error: (err) => {
         this.submitting.set(false);
         this.pendingConfirm.set(null);
+        if (err?.status === 409 && err?.error?.code === 'stale_inventory_count') {
+          const conflicts: Array<{ sku?: string; baseline_qty?: string; current_qty?: string }> = err.error.conflicts || [];
+          const summary = conflicts
+            .map((c) => `${c.sku || '?'}: ${c.baseline_qty ?? '?'} → ${c.current_qty ?? '?'}`)
+            .join(', ');
+          const baseMsg = this.translate.instant('INV.COUNT_STALE');
+          this.errorMsg.set(summary ? `${baseMsg} (${summary})` : baseMsg);
+          this.reload(true);
+          return;
+        }
         this.errorMsg.set(parseApiError(err, 'Ошибка проведения операции.', 'Нет связи с сервером.').message);
       },
     });
