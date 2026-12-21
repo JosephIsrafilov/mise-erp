@@ -1,4 +1,5 @@
-import { Component, OnDestroy, effect, inject, signal } from '@angular/core';
+import { Component, DestroyRef, effect, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import {
   LucideArrowLeftRight,
@@ -11,9 +12,10 @@ import {
   LucideWarehouse,
 } from '@lucide/angular';
 import { TranslatePipe } from '@ngx-translate/core';
-import { Subject, Subscription, catchError, of, switchMap } from 'rxjs';
+import { Subject, catchError, of, switchMap } from 'rxjs';
 
 import { ApiService } from '../../core/api.service';
+import { AuthService } from '../../core/auth.service';
 import {
   computeShortageRaw,
   formatDateTime,
@@ -654,8 +656,10 @@ import { TenantService } from '../../core/tenant.service';
     }
   `,
 })
-export class DashboardComponent implements OnDestroy {
+export class DashboardComponent {
   private readonly api = inject(ApiService);
+  private readonly auth = inject(AuthService);
+  private readonly destroyRef = inject(DestroyRef);
   readonly tenant = inject(TenantService);
   readonly i18n = inject(I18nService);
 
@@ -666,19 +670,21 @@ export class DashboardComponent implements OnDestroy {
   readonly auditState = signal<'loading' | 'ready' | 'error'>('loading');
   readonly updatedAt = signal<Date | null>(null);
 
-  private readonly trigger$ = new Subject<{ branchId: string; version: number }>();
-  private readonly sub: Subscription;
+  private readonly trigger$ = new Subject<{ branchId: string; version: number; sessionVer: number }>();
 
   constructor() {
-    this.sub = this.trigger$
+    this.trigger$
       .pipe(
-        switchMap(({ branchId, version }) =>
+        switchMap(({ branchId, version, sessionVer }) =>
           this.api.getDashboardSummary(branchId).pipe(
-            catchError(() => of({ __err: true as const, branchId, version }))
+            switchMap((data) => of({ __ok: true as const, data, sessionVer })),
+            catchError(() => of({ __err: true as const, branchId, version, sessionVer }))
           )
-        )
+        ),
+        takeUntilDestroyed(this.destroyRef)
       )
       .subscribe((res) => {
+        if (res.sessionVer !== this.auth.sessionVersion()) return;
         const activeId = this.tenant.activeBranch()?.id;
         if ('__err' in res) {
           if (res.branchId !== activeId) return;
@@ -687,9 +693,9 @@ export class DashboardComponent implements OnDestroy {
           this.loading.set(false);
           return;
         }
-        if (res.branch.id !== activeId) return;
+        if (res.data.branch.id !== activeId) return;
         this.errorMsg.set('');
-        this.summary.set(res);
+        this.summary.set(res.data);
         this.updatedAt.set(new Date());
         this.loading.set(false);
       });
@@ -697,17 +703,24 @@ export class DashboardComponent implements OnDestroy {
     effect(() => {
       const branch = this.tenant.activeBranch();
       const version = this.tenant.scopeVersion();
-      if (!branch) return;
+      const sessionVer = this.auth.sessionVersion();
+      if (!branch) {
+        this.summary.set(null);
+        this.auditLogs.set([]);
+        this.updatedAt.set(null);
+        this.loading.set(false);
+        return;
+      }
       // Clear stale branch data immediately before loading the newly selected branch.
       this.summary.set(null);
       this.auditLogs.set([]);
       this.updatedAt.set(null);
       this.errorMsg.set('');
       this.loading.set(true);
-      this.trigger$.next({ branchId: branch.id, version });
+      this.trigger$.next({ branchId: branch.id, version, sessionVer });
 
       if (this.tenant.hasPermission('audit.view')) {
-        this.loadAuditForBranch(branch.id);
+        this.loadAuditForBranch(branch.id, sessionVer);
       } else {
         this.auditLogs.set([]);
         this.auditState.set('ready');
@@ -718,30 +731,35 @@ export class DashboardComponent implements OnDestroy {
   reloadAudit(): void {
     const branch = this.tenant.activeBranch();
     if (branch && this.tenant.hasPermission('audit.view')) {
-      this.loadAuditForBranch(branch.id);
+      this.loadAuditForBranch(branch.id, this.auth.sessionVersion());
     }
   }
 
-  private loadAuditForBranch(expectedBranchId: string): void {
+  private loadAuditForBranch(expectedBranchId: string, expectedSessionVer: number): void {
     this.auditState.set('loading');
-    this.api.getAuditLogs(expectedBranchId, 6).subscribe({
-      next: (logs) => {
-        if (this.tenant.activeBranch()?.id === expectedBranchId) {
-          this.auditLogs.set(logs);
-          this.auditState.set('ready');
-        }
-      },
-      error: () => {
-        if (this.tenant.activeBranch()?.id === expectedBranchId) {
-          this.auditLogs.set([]);
-          this.auditState.set('error');
-        }
-      },
-    });
-  }
-
-  ngOnDestroy(): void {
-    this.sub.unsubscribe();
+    this.api
+      .getAuditLogs(expectedBranchId, 6)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (logs) => {
+          if (
+            this.auth.sessionVersion() === expectedSessionVer &&
+            this.tenant.activeBranch()?.id === expectedBranchId
+          ) {
+            this.auditLogs.set(logs);
+            this.auditState.set('ready');
+          }
+        },
+        error: () => {
+          if (
+            this.auth.sessionVersion() === expectedSessionVer &&
+            this.tenant.activeBranch()?.id === expectedBranchId
+          ) {
+            this.auditLogs.set([]);
+            this.auditState.set('error');
+          }
+        },
+      });
   }
 
   reload(): void {
@@ -749,7 +767,11 @@ export class DashboardComponent implements OnDestroy {
     if (!branch) return;
     this.errorMsg.set('');
     this.loading.set(true);
-    this.trigger$.next({ branchId: branch.id, version: this.tenant.scopeVersion() });
+    this.trigger$.next({
+      branchId: branch.id,
+      version: this.tenant.scopeVersion(),
+      sessionVer: this.auth.sessionVersion(),
+    });
   }
 
   money(v: string | null | undefined): string {

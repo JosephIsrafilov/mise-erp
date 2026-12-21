@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   HostListener,
   OnInit,
@@ -7,6 +8,7 @@ import {
   inject,
   signal,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import {
   LucideArrowLeftRight,
@@ -24,8 +26,10 @@ import {
   LucidePackageCheck,
   LucidePanelLeftClose,
   LucidePanelLeftOpen,
+  LucideReceipt,
   LucideRuler,
   LucideSettings,
+  LucideShoppingBag,
   LucideSlidersHorizontal,
   LucideSparkles,
   LucideTag,
@@ -76,6 +80,8 @@ import { TenantService } from '../core/tenant.service';
     LucideChevronDown,
     LucidePanelLeftClose,
     LucidePanelLeftOpen,
+    LucideShoppingBag,
+    LucideReceipt,
   ],
   template: `
     <div
@@ -150,6 +156,24 @@ import { TenantService } from '../core/tenant.service';
               <span class="nav-label">{{ 'NAV.DASHBOARD' | translate }}</span>
             </a>
           </div>
+
+          @if (tenant.hasPermission('pos.sell')) {
+            <div class="nav-group">
+              <div class="nav-group-label">{{ 'NAV.GROUP_POS' | translate }}</div>
+              <a routerLink="/pos" [routerLinkActiveOptions]="{ exact: true }" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_REGISTER' | translate" [attr.aria-label]="'NAV.POS_REGISTER' | translate" data-testid="nav-pos-register">
+                <svg lucideShoppingBag [size]="18"></svg>
+                <span class="nav-label">{{ 'NAV.POS_REGISTER' | translate }}</span>
+              </a>
+              <a routerLink="/pos/receipts" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_RECEIPTS' | translate" [attr.aria-label]="'NAV.POS_RECEIPTS' | translate" data-testid="nav-pos-receipts">
+                <svg lucideReceipt [size]="18"></svg>
+                <span class="nav-label">{{ 'NAV.POS_RECEIPTS' | translate }}</span>
+              </a>
+              <a routerLink="/pos/shifts" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_SHIFTS' | translate" [attr.aria-label]="'NAV.POS_SHIFTS' | translate" data-testid="nav-pos-shifts">
+                <svg lucideHistory [size]="18"></svg>
+                <span class="nav-label">{{ 'NAV.POS_SHIFTS' | translate }}</span>
+              </a>
+            </div>
+          }
 
           @if (tenant.hasPermission('catalog.view')) {
             <div class="nav-group">
@@ -1021,6 +1045,7 @@ export class AppShellComponent implements OnInit {
   readonly tenant = inject(TenantService);
   readonly i18n = inject(I18nService);
   private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
   readonly langs: LangCode[] = ['az', 'ru', 'en'];
 
   readonly collapsed = signal(this.initialCollapsed());
@@ -1036,10 +1061,28 @@ export class AppShellComponent implements OnInit {
   }
 
   ngOnInit(): void {
-    this.auth.fetchMe().subscribe({ error: () => this.auth.logout() });
-    this.tenant.loadContext().subscribe({ error: () => this.auth.logout() });
+    const sessionVer = this.auth.sessionVersion();
+    this.auth
+      .fetchMe()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        error: () => {
+          if (this.auth.sessionVersion() === sessionVer) this.auth.logout();
+        },
+      });
+    this.tenant
+      .loadContext()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        error: () => {
+          if (this.auth.sessionVersion() === sessionVer) this.auth.logout();
+        },
+      });
     this.router.events
-      .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
+      .pipe(
+        filter((e): e is NavigationEnd => e instanceof NavigationEnd),
+        takeUntilDestroyed(this.destroyRef)
+      )
       .subscribe(() => {
         if (this.mobileMenuOpen()) this.closeMobileMenu(false);
         this.scopePopoverOpen.set(false);
