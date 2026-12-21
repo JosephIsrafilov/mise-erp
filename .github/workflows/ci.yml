@@ -81,6 +81,102 @@ jobs:
       - name: Run pytest (includes FIFO, concurrency, RBAC, isolation & zero-Odoo-import AST check)
         run: pytest -v
 
+  rust-backend:
+    name: Backend (Rust · Axum · SQLx · PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: mise_rust_ci
+          POSTGRES_USER: mise_ci
+          POSTGRES_PASSWORD: ci-synthetic-pg-password-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mise_ci -d mise_rust_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MISE_SECRET_KEY: ci-synthetic-rust-secret-key-not-for-production
+      MISE_DEBUG: "false"
+      MISE_DATABASE_URL: postgres://mise_ci:ci-synthetic-pg-password-only@127.0.0.1:5432/mise_rust_ci
+      MISE_ODOO_ADAPTER_ENABLED: "false"
+      MISE_DEMO_OWNER_PASSWORD: CiOwner!Pass2026
+      MISE_DEMO_MANAGER_PASSWORD: CiManager!Pass2026
+      MISE_DEMO_CASHIER_PASSWORD: CiCashier!Pass2026
+      MISE_DEMO_ACCOUNTANT_PASSWORD: CiAccountant!Pass2026
+      MISE_DEMO_OTHER_ORG_PASSWORD: CiOtherOrg!Pass2026
+    defaults:
+      run:
+        working-directory: backend-rust
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend-rust
+
+      - name: Format check (cargo fmt --check)
+        run: cargo fmt --check
+
+      - name: Lint (cargo clippy -- -D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit & PostgreSQL integration tests (cargo test --workspace)
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client >/dev/null
+          fi
+          PGPASSWORD="ci-synthetic-pg-password-only" psql -h 127.0.0.1 -U mise_ci -d postgres -c "DROP DATABASE IF EXISTS mise_rust_test;" -c "CREATE DATABASE mise_rust_test OWNER mise_ci;"
+          MISE_TEST_DATABASE_URL="postgres://mise_ci:ci-synthetic-pg-password-only@127.0.0.1:5432/mise_rust_test" cargo test --workspace
+          PGPASSWORD="ci-synthetic-pg-password-only" psql -h 127.0.0.1 -U mise_ci -d postgres -c "DROP DATABASE IF EXISTS mise_rust_test;"
+
+      - name: Release build (cargo build --release --workspace)
+        run: cargo build --release --workspace
+
+      - name: Run SQLx migrations, idempotent seeds & ledger verify
+        run: |
+          ./target/release/mise-admin migrate
+          ./target/release/mise-admin seed-demo
+          ./target/release/mise-admin seed-demo
+          ./target/release/mise-admin seed-catalog
+          ./target/release/mise-admin seed-catalog
+          ./target/release/mise-admin verify
+          ./target/release/mise-admin transit-exceptions
+
+  rust-image:
+    name: Build Rust Docker Image (BuildKit cache, once)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build final mise-rust-backend image with GHA BuildKit cache
+        uses: docker/build-push-action@v6
+        with:
+          context: backend-rust
+          file: backend-rust/Dockerfile
+          tags: mise-rust-mise-rust-backend:latest
+          cache-from: type=gha,scope=rust-backend-image
+          cache-to: type=gha,mode=max,scope=rust-backend-image
+          outputs: type=docker,dest=/tmp/mise-rust-backend.tar
+
+      - name: Compress and upload image artifact for E2E
+        run: gzip -1 /tmp/mise-rust-backend.tar && ls -lh /tmp/mise-rust-backend.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mise-rust-backend-image
+          path: /tmp/mise-rust-backend.tar.gz
+          retention-days: 1
+
   frontend:
     name: Frontend (Angular 22 · Node 24)
     runs-on: ubuntu-latest
@@ -140,9 +236,9 @@ jobs:
         run: npm audit --audit-level=high
 
   e2e:
-    name: E2E (Mise Core + Playwright Chromium)
+    name: E2E & Parity (Django + Rust + Playwright Chromium)
     runs-on: ubuntu-latest
-    needs: [backend, frontend]
+    needs: [backend, rust-backend, rust-image, frontend]
     env:
       MISE_SECRET_KEY: ci-synthetic-e2e-secret-key-not-for-production
       MISE_DEBUG: "false"
@@ -180,31 +276,61 @@ jobs:
           MISE_DEMO_OTHER_ORG_PASSWORD=CiOtherOrg!Pass2026
           EOF
 
-      - name: Build and start independent Mise Core (no Odoo container)
+      - name: Download and load prebuilt Rust backend image
+        uses: actions/download-artifact@v4
+        with:
+          name: mise-rust-backend-image
+          path: /tmp
+
+      - name: Load Rust image into Docker daemon
+        run: gunzip -c /tmp/mise-rust-backend.tar.gz | docker load && docker images mise-rust-mise-rust-backend
+
+      - name: Build and start independent Mise Django stack (no Odoo)
         run: docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env up -d --build
 
-      - name: Wait for backend and frontend healthchecks
+      - name: Start isolated Mise Rust stack using prebuilt backend image (no Odoo, separate DB)
+        run: |
+          docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env up -d mise-rust-db
+          docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env build mise-rust-frontend
+          docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin migrate
+          docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-demo
+          docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-catalog
+          docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin verify
+          docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin transit-exceptions
+          docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env up -d --no-build mise-rust-backend mise-rust-frontend
+
+      - name: Wait for Django and Rust healthchecks
         run: |
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:8000/api/v1/health/ && curl -fsS http://127.0.0.1:4200/healthz; then
-              echo "Mise Core healthy"
+            if curl -fsS http://127.0.0.1:8000/api/v1/health/ && curl -fsS http://127.0.0.1:4200/healthz \
+               && curl -fsS http://127.0.0.1:8100/api/v1/health/ && curl -fsS http://127.0.0.1:4300/healthz; then
+              echo "Both Django and Rust stacks healthy"
               break
             fi
             sleep 3
           done
           curl -fsS http://127.0.0.1:8000/api/v1/health/
-          curl -fsS http://127.0.0.1:4200/healthz
+          curl -fsS http://127.0.0.1:8100/api/v1/ready/
+
+      - name: Shared Django vs Rust API parity & concurrency suite
+        run: python scripts/test_parity_django_rust.py --django http://127.0.0.1:8000 --rust http://127.0.0.1:8100
 
       - name: Install Playwright and Chromium
         run: |
           python -m pip install --upgrade pip playwright
           python -m playwright install --with-deps chromium
 
-      - name: Sprint 03 browser E2E regression
-        run: python scripts/test_sprint03_e2e.py --base-url http://127.0.0.1:4200 --screenshots-dir /tmp/mise-e2e-s03
+      - name: Sprint 03 browser E2E (Django)
+        run: python scripts/test_sprint03_e2e.py --base-url http://127.0.0.1:4200 --screenshots-dir /tmp/mise-e2e-dj-s03
 
-      - name: Sprint 02 browser E2E regression
-        run: python scripts/test_browser_e2e.py --base-url http://127.0.0.1:4200 --screenshots-dir /tmp/mise-e2e-s02
+      - name: Sprint 02 browser E2E (Django)
+        run: python scripts/test_browser_e2e.py --base-url http://127.0.0.1:4200 --screenshots-dir /tmp/mise-e2e-dj-s02
+
+      - name: Sprint 03 browser E2E (Rust)
+        run: python scripts/test_sprint03_e2e.py --base-url http://127.0.0.1:4300 --screenshots-dir /tmp/mise-e2e-rs-s03
+
+      - name: Sprint 02 browser E2E (Rust)
+        run: python scripts/test_browser_e2e.py --base-url http://127.0.0.1:4300 --screenshots-dir /tmp/mise-e2e-rs-s02
 
       - name: Upload E2E screenshots on failure
         if: failure()
@@ -212,10 +338,14 @@ jobs:
         with:
           name: e2e-failure-screenshots
           path: |
-            /tmp/mise-e2e-s02
-            /tmp/mise-e2e-s03
+            /tmp/mise-e2e-dj-s02
+            /tmp/mise-e2e-dj-s03
+            /tmp/mise-e2e-rs-s02
+            /tmp/mise-e2e-rs-s03
           if-no-files-found: ignore
 
-      - name: Teardown disposable CI stack
+      - name: Teardown disposable CI stacks
         if: always()
-        run: docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env down -v
+        run: |
+          docker compose -p mise-rust -f infra/compose.rust.yaml --env-file .env down -v || true
+          docker compose -p mise-core -f infra/compose.mise.yaml --env-file .env down -v || true

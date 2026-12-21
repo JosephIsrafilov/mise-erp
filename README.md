@@ -11,7 +11,9 @@
 | **01 · Odoo Baseline** | Reproducible Odoo 19 Community reference demo, control shift (`+48 AZN`), access gap audit | **Completed** (`7642f37`) |
 | **02 · Independent Core** | Multi-tenant core, 8 RBAC roles, 4 business modes, 11 templates, Angular 22 UI (AZ/RU/EN), zero Odoo imports | **Completed** (`5f7b2ac`) |
 | **03 · Catalog & Inventory Core** | Universal catalog, dynamic attributes, immutable FIFO inventory ledger, purchasing, real dashboard data | **Completed** (`59a39e9`) |
-| **03.1 · GitHub & Design Review** | Private GitHub repository, CI workflow, English README, full multi-viewport UI audit package | **In progress** (`feat/mise-catalog-inventory`) |
+| **03.1 · GitHub & Design Review** | Private GitHub repository, CI workflow, English README, full multi-viewport UI audit package | **Completed** (`29f0b77`) |
+| **03.2 · Rust Backend Migration** | Independent Rust/Axum/SQLx backend (`backend-rust/`) + `mise-admin` CLI, Django parity & rollback | **In progress** (`feat/rust-backend-migration`) |
+| **03.3 · UI/UX Redesign** | Responsive mobile nav, table polish, SKU selectors, modals (separate design task) | Planned |
 | **04 · Retail/Services POS** | Register UI, shifts, receipts, exact-cost returns via `StockMovementBatchAllocation`, `+48 AZN` test | Planned |
 | **05 · Restaurant & Hybrid** | Floor plan, tables, modifiers, recipes/BOM, kitchen queue (KDS) | Planned |
 | **06 · Owner Analytics & Cloud Demo** | Live sales/margin reporting, supplier payables, user/role management UI, GCP demo & backups | Planned |
@@ -186,6 +188,8 @@ mise-erp/
 Mise's business core (`backend/` and `frontend/`) has **zero imports or runtime dependency on Odoo** — enforced by an AST test (`backend/tests/test_architecture_independence.py`). The Sprint 01 Odoo 19 Community stack (`compose.yaml`, `config/`, `scripts/bootstrap.py`, `scripts/verify_baseline.py`) is preserved untouched strictly as a reference demo and scenario baseline (`docs/ODOO_EXIT_STRATEGY.md`). An optional adapter in `integrations/odoo_adapter/` is disabled by default and strictly read-only (no dual-write).
 
 ## Documentation & Roadmap
+
+Document priority: follow [AGENTS.md](AGENTS.md) first. Historical Sprint 01/initial docs ([PLAN_RU.md](docs/PLAN_RU.md), [SPRINT_01.md](docs/SPRINT_01.md), [BASELINE_RESULTS.md](docs/BASELINE_RESULTS.md)) are preserved for reference only.
 
 - [docs/ROADMAP.md](docs/ROADMAP.md)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

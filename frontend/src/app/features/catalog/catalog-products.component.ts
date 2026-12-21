@@ -179,9 +179,12 @@ import { TenantService } from '../../core/tenant.service';
                       <td class="num muted">{{ p.purchase_price | number: '1.2-2' }} ₼</td>
                     }
                     <td class="num"><strong>{{ p.retail_price | number: '1.2-2' }} ₼</strong></td>
-                    <td class="num" [class.low-stock]="p.track_inventory && +p.min_stock_qty > 0 && +p.stock_on_hand < +p.min_stock_qty">
-                      @if (p.track_inventory) {
-                        {{ formatQty(p.stock_on_hand) }} {{ p.base_uom_symbol }}
+                    <td class="num" [class.low-stock]="p.track_inventory && p.stock_on_hand !== null && +p.min_stock_qty > 0 && +p.stock_on_hand < +p.min_stock_qty">
+                      @if (p.track_inventory && p.stock_available !== null) {
+                        {{ formatQty(p.stock_available) }} {{ p.base_uom_symbol }}
+                        @if (p.stock_reserved && +p.stock_reserved > 0) {
+                          <span class="sub muted">{{ formatQty(p.stock_on_hand || '0') }} / {{ formatQty(p.stock_reserved) }} res</span>
+                        }
                       } @else {
                         <span class="muted">—</span>
                       }
@@ -423,9 +426,11 @@ export class CatalogProductsComponent {
   constructor() {
     effect(() => {
       const company = this.tenant.activeCompany();
+      const branch = this.tenant.activeBranch();
       if (!company) return;
       this.selectedIds.set([]);
       this.loadRefs(company.id);
+      void branch?.id;
       this.reload(1);
     });
   }
@@ -476,6 +481,7 @@ export class CatalogProductsComponent {
     this.erp
       .getProducts({
         company_id: company.id,
+        branch_id: this.tenant.activeBranch()?.id,
         search: this.search,
         product_type: this.filterType,
         category_id: this.filterCategory,
@@ -579,7 +585,7 @@ export class CatalogProductsComponent {
   openDetail(id: string): void {
     this.editingId.set(id);
     this.drawerOpen.set(true);
-    this.erp.getProduct(id).subscribe({
+    this.erp.getProduct(id, this.tenant.activeBranch()?.id).subscribe({
       next: (d) => {
         this.activeDetail.set(d);
         this.form = {

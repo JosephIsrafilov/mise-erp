@@ -200,7 +200,11 @@ class ProductSerializer(_CostMaskMixin, serializers.ModelSerializer):
     images = ProductImageSerializer(many=True, read_only=True)
     attribute_values = AttributeValueSerializer(many=True, read_only=True)
     variants_count = serializers.IntegerField(read_only=True, default=0)
-    stock_on_hand = serializers.DecimalField(max_digits=18, decimal_places=4, read_only=True, default=Decimal("0.0000"))
+    stock_scope = serializers.CharField(read_only=True, default="unspecified")
+    stock_branch_id = serializers.CharField(read_only=True, allow_null=True, default=None)
+    stock_on_hand = serializers.DecimalField(max_digits=18, decimal_places=4, read_only=True, allow_null=True, default=None)
+    stock_reserved = serializers.DecimalField(max_digits=18, decimal_places=4, read_only=True, allow_null=True, default=None)
+    stock_available = serializers.DecimalField(max_digits=18, decimal_places=4, read_only=True, allow_null=True, default=None)
 
     class Meta:
         model = Product
@@ -231,7 +235,11 @@ class ProductSerializer(_CostMaskMixin, serializers.ModelSerializer):
             "is_archived",
             "is_active",
             "variants_count",
+            "stock_scope",
+            "stock_branch_id",
             "stock_on_hand",
+            "stock_reserved",
+            "stock_available",
             "variants",
             "barcodes",
             "images",
@@ -257,7 +265,11 @@ class ProductListSerializer(_CostMaskMixin, serializers.ModelSerializer):
     brand_name = serializers.CharField(source="brand.name", read_only=True, default=None)
     base_uom_symbol = serializers.CharField(source="base_uom.symbol", read_only=True)
     variants_count = serializers.IntegerField(read_only=True, default=0)
-    stock_on_hand = serializers.DecimalField(max_digits=18, decimal_places=4, read_only=True, default=Decimal("0.0000"))
+    stock_scope = serializers.CharField(read_only=True, default="unspecified")
+    stock_branch_id = serializers.CharField(read_only=True, allow_null=True, default=None)
+    stock_on_hand = serializers.DecimalField(max_digits=18, decimal_places=4, read_only=True, allow_null=True, default=None)
+    stock_reserved = serializers.DecimalField(max_digits=18, decimal_places=4, read_only=True, allow_null=True, default=None)
+    stock_available = serializers.DecimalField(max_digits=18, decimal_places=4, read_only=True, allow_null=True, default=None)
     primary_barcode = serializers.SerializerMethodField()
     default_variant_id = serializers.SerializerMethodField()
 
@@ -286,7 +298,11 @@ class ProductListSerializer(_CostMaskMixin, serializers.ModelSerializer):
             "is_archived",
             "is_active",
             "variants_count",
+            "stock_scope",
+            "stock_branch_id",
             "stock_on_hand",
+            "stock_reserved",
+            "stock_available",
             "primary_barcode",
             "default_variant_id",
             "updated_at",
