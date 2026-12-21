@@ -12,25 +12,29 @@ import { TenantService } from '../../core/tenant.service';
   standalone: true,
   imports: [FormsModule, TranslatePipe, LucideCheck, LucideInfo, LucideKeyRound, LucideShieldCheck],
   template: `
-    <div class="page fade-in">
-      <div class="page-head">
-        <h1>{{ 'SETTINGS.TITLE' | translate }}</h1>
-        <p>{{ 'SETTINGS.SUBTITLE' | translate }}</p>
+    <div class="erp-page fade-in">
+      <div class="erp-header">
+        <div>
+          <h1>{{ 'SETTINGS.TITLE' | translate }}</h1>
+          <p>{{ 'SETTINGS.SUBTITLE' | translate }}</p>
+        </div>
       </div>
 
       <div class="split-grid">
         <section class="mise-card">
           <h2>{{ 'SETTINGS.PROFILE_SECTION' | translate }}</h2>
           @if (profileMsgKey()) {
-            <div class="mise-alert mise-alert-success" data-testid="settings-saved-toast">
-              <svg lucideCheck [size]="16"></svg>
-              <span>{{ profileMsgKey() | translate }}</span>
+            <div class="mise-alert mise-alert-success" role="status" data-testid="settings-saved-toast">
+              <div class="mise-alert-body">
+                <svg lucideCheck [size]="16" style="flex-shrink:0;margin-top:1px"></svg>
+                <span>{{ profileMsgKey() | translate }}</span>
+              </div>
             </div>
           }
           <form class="form" (ngSubmit)="saveProfile()">
             <div>
-              <label class="mise-label">{{ 'SETTINGS.EMAIL' | translate }}</label>
-              <input class="mise-input" [value]="auth.currentUser()?.email || ''" disabled />
+              <label class="mise-label" for="s-email">{{ 'SETTINGS.EMAIL' | translate }}</label>
+              <input id="s-email" class="mise-input" [value]="auth.currentUser()?.email || ''" disabled />
             </div>
             <div>
               <label class="mise-label" for="fullName">{{ 'SETTINGS.FULL_NAME' | translate }}</label>
@@ -64,20 +68,24 @@ import { TenantService } from '../../core/tenant.service';
         </section>
 
         <section class="mise-card">
-          <h2>
+          <h2 style="display:inline-flex;align-items:center;gap:8px;">
             <svg lucideKeyRound [size]="16"></svg>
             {{ 'SETTINGS.PASSWORD_SECTION' | translate }}
           </h2>
           @if (pwMsgKey()) {
-            <div class="mise-alert mise-alert-success">
-              <svg lucideCheck [size]="16"></svg>
-              <span>{{ pwMsgKey() | translate }}</span>
+            <div class="mise-alert mise-alert-success" role="status">
+              <div class="mise-alert-body">
+                <svg lucideCheck [size]="16" style="flex-shrink:0;margin-top:1px"></svg>
+                <span>{{ pwMsgKey() | translate }}</span>
+              </div>
             </div>
           }
           @if (pwErrKey()) {
-            <div class="mise-alert mise-alert-danger">
-              <svg lucideInfo [size]="16"></svg>
-              <span>{{ pwErrKey() | translate }}</span>
+            <div class="mise-alert mise-alert-danger" role="alert">
+              <div class="mise-alert-body">
+                <svg lucideInfo [size]="16" style="flex-shrink:0;margin-top:1px"></svg>
+                <span>{{ pwErrKey() | translate }}</span>
+              </div>
             </div>
           }
           <form class="form" (ngSubmit)="updatePassword()">
@@ -96,62 +104,30 @@ import { TenantService } from '../../core/tenant.service';
         </section>
       </div>
 
-      <section class="mise-card">
-        <h2>
-          <svg lucideShieldCheck [size]="17"></svg>
-          {{ 'SETTINGS.PERMISSIONS_SECTION' | translate }}
-        </h2>
-        <div class="perm-grid">
-          @for (perm of activePermissionList(); track perm) {
-            <span class="mise-badge mise-badge-teal mono">{{ perm }}</span>
-          }
-        </div>
-      </section>
+      <!-- Technical permission diagnostics strictly for administrators -->
+      @if (tenant.hasPermission('admin.settings')) {
+        <section class="mise-card">
+          <details>
+            <summary class="diag-summary">
+              <svg lucideShieldCheck [size]="16"></svg>
+              <span>{{ 'SETTINGS.DIAG_SECTION' | translate }}</span>
+            </summary>
+            <div class="perm-grid">
+              @for (perm of activePermissionList(); track perm) {
+                <span class="mise-badge mise-badge-teal mono">{{ perm }}</span>
+              }
+            </div>
+          </details>
+        </section>
+      }
     </div>
   `,
   styles: `
-    .page {
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-    }
-
-    .page-head h1 {
-      font-size: 26px;
-      margin-bottom: 4px;
-    }
-
-    .page-head p {
-      margin: 0;
-      color: var(--text-secondary);
-    }
-
-    .split-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-      gap: 16px;
-    }
-
-    h2 {
-      font-size: 16px;
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 14px;
-    }
-
-    .form {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      margin-top: 10px;
-    }
-
-    .perm-grid {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
+    .split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    h2 { margin-bottom: 12px; }
+    .form { display: flex; flex-direction: column; gap: 14px; margin-top: 8px; }
+    .diag-summary { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; color: var(--text-primary); }
+    .perm-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   `,
 })
 export class UserSettingsComponent {
@@ -182,6 +158,7 @@ export class UserSettingsComponent {
   }
 
   saveProfile(): void {
+    if (!this.fullName.trim()) return;
     this.profileMsgKey.set('');
     this.auth
       .updateProfile({ full_name: this.fullName.trim(), preferred_language: this.preferredLang })
@@ -193,6 +170,10 @@ export class UserSettingsComponent {
   updatePassword(): void {
     this.pwMsgKey.set('');
     this.pwErrKey.set('');
+    if (!this.currentPassword || this.newPassword.length < 8) {
+      this.pwErrKey.set('SETTINGS.PW_ERROR_MSG');
+      return;
+    }
     this.auth.changePassword(this.currentPassword, this.newPassword).subscribe({
       next: () => {
         this.currentPassword = '';

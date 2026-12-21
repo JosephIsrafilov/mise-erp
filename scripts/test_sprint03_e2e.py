@@ -68,7 +68,6 @@ def main() -> int:
         page.get_by_test_id("dash-products-count").wait_for(state="visible", timeout=15000)
         page.wait_for_timeout(400)
 
-        # Ensure Mise Retail Group (33 products, 2 warehouses, FIFO batches LOT-HP-A/B) is selected
         comp_sel = page.get_by_test_id("company-selector")
         opts = comp_sel.locator("option").all_inner_texts()
         for idx, txt in enumerate(opts):
@@ -81,10 +80,10 @@ def main() -> int:
 
         assert int(page.get_by_test_id("dash-products-count").inner_text().strip()) >= 30
         inv_val = page.get_by_test_id("dash-inventory-value").inner_text().strip()
-        assert "₼" in inv_val and inv_val != "0.00 ₼", f"Unexpected inventory value: {inv_val}"
+        assert "₼" in inv_val and "0,00" not in inv_val and "0.00" not in inv_val, f"Unexpected inventory value: {inv_val}"
         page.screenshot(path=str(shot_dir / "01_dashboard_owner.png"), full_page=True)
 
-        # 2. Catalog -> All Products + search + open drawer
+        # 2. Catalog -> All Products + search + open drawer + Escape close
         page.get_by_test_id("nav-catalog-products").click()
         page.get_by_test_id("products-table").wait_for(state="visible", timeout=10000)
         page.wait_for_timeout(400)
@@ -97,8 +96,8 @@ def main() -> int:
         page.wait_for_timeout(400)
         page.screenshot(path=str(shot_dir / "03_product_drawer.png"), full_page=False)
         page.keyboard.press("Escape")
-        page.locator(".erp-drawer-backdrop").click(position={"x": 20, "y": 20})
         page.wait_for_timeout(200)
+        assert page.get_by_test_id("product-drawer").count() == 0, "Drawer should close on Escape"
 
         # 3. Catalog -> Dynamic Attributes
         page.get_by_test_id("nav-catalog-attributes").click()
@@ -149,14 +148,16 @@ def main() -> int:
         page.get_by_test_id("logout-btn").click()
         page.get_by_test_id("login-email").wait_for(state="visible", timeout=10000)
 
-        # 9. Login as Cashier — verify NO purchasing nav, NO inventory_value, NO purchase prices
+        # 9. Login as Cashier — verify NO purchasing nav, NO inventory_value, NO RBAC dump, NO purchase prices
         page.get_by_test_id("login-email").fill("cashier@mise.az")
         page.get_by_test_id("login-password").fill(cashier_pw)
         page.get_by_test_id("login-submit").click()
-        page.get_by_test_id("finance-restricted-notice").wait_for(state="visible", timeout=15000)
+        page.get_by_test_id("dash-products-count").wait_for(state="visible", timeout=15000)
         page.wait_for_timeout(500)
         assert page.get_by_test_id("nav-purch-suppliers").count() == 0, "Cashier must not see purchasing nav"
         assert page.get_by_test_id("dash-inventory-value").count() == 0, "Cashier must not see inventory value"
+        assert page.get_by_test_id("finance-restricted-notice").count() == 0, "Cashier must not see RBAC notice"
+        assert "finance.view_cost" not in page.locator("body").inner_text()
         page.screenshot(path=str(shot_dir / "11_dashboard_cashier.png"), full_page=True)
 
         page.get_by_test_id("nav-catalog-products").click()

@@ -25,6 +25,7 @@ import {
   Supplier,
   UnitConversion,
   UnitOfMeasure,
+  VariantSearchItem,
 } from './erp.models';
 
 @Injectable({ providedIn: 'root' })
@@ -54,6 +55,17 @@ export class ErpApiService {
     page_size?: number;
   }): Observable<PaginatedResponse<ProductListItem>> {
     return this.http.get<PaginatedResponse<ProductListItem>>('/api/v1/catalog/products/', {
+      params: this.params(filters),
+    });
+  }
+
+  searchVariants(filters: {
+    company_id: string;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }): Observable<PaginatedResponse<VariantSearchItem>> {
+    return this.http.get<PaginatedResponse<VariantSearchItem>>('/api/v1/catalog/variants/search/', {
       params: this.params(filters),
     });
   }
@@ -183,6 +195,7 @@ export class ErpApiService {
     branch_id?: string;
     warehouse_id?: string;
     location_type?: string;
+    variant_ids?: string;
     search?: string;
     low_stock?: string;
     page?: number;

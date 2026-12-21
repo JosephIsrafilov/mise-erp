@@ -1,9 +1,10 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
-import { LucideGlobe, LucideInfo, LucideShieldCheck } from '@lucide/angular';
+import { LucideGlobe, LucideInfo } from '@lucide/angular';
 import { TranslatePipe } from '@ngx-translate/core';
 
+import { environment } from '../../../environments/environment';
 import { AuthService } from '../../core/auth.service';
 import { I18nService } from '../../core/i18n.service';
 import { LangCode } from '../../core/models';
@@ -11,51 +12,44 @@ import { LangCode } from '../../core/models';
 @Component({
   selector: 'mise-login',
   standalone: true,
-  imports: [FormsModule, TranslatePipe, LucideShieldCheck, LucideGlobe, LucideInfo],
+  imports: [FormsModule, TranslatePipe, LucideGlobe, LucideInfo],
   template: `
     <div class="login-page">
-      <section class="hero-panel">
+      <section class="hero-panel" [class.has-demo]="demoMode">
         <div class="hero-top">
           <div class="logo-row">
-            <svg viewBox="0 0 32 32" width="34" height="34" fill="none" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="32" height="32" fill="none" aria-hidden="true">
               <rect x="2" y="2" width="28" height="28" rx="8" fill="#0E7C66" />
               <path d="M8 22V11L13.5 17.5L16 14.5L18.5 17.5L24 11V22" stroke="#F7F5F0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             <span class="logo-wordmark">Mise</span>
           </div>
-          <span class="hero-pill">
-            <svg lucideShieldCheck [size]="14"></svg>
-            {{ 'BRAND.INDEPENDENT_BADGE' | translate }}
-          </span>
         </div>
 
         <div class="hero-copy">
-          <h1>{{ 'LOGIN.PITCH_TITLE' | translate }}</h1>
-          <p>{{ 'LOGIN.PITCH_DESC' | translate }}</p>
+          <h1>{{ 'LOGIN.TITLE' | translate }}</h1>
+          <p>{{ 'LOGIN.SUBTITLE' | translate }}</p>
+        </div>
 
-          <div class="mode-strip">
-            <span class="mode-tag">{{ 'MODES.retail' | translate }}</span>
-            <span class="mode-tag">{{ 'MODES.restaurant' | translate }}</span>
-            <span class="mode-tag">{{ 'MODES.services' | translate }}</span>
-            <span class="mode-tag">{{ 'MODES.hybrid' | translate }}</span>
+        @if (demoMode) {
+          <div class="demo-legend" data-testid="login-demo-legend">
+            <div class="legend-title">{{ 'LOGIN.DEMO_TITLE' | translate }}</div>
+            <p class="legend-note">{{ 'LOGIN.DEMO_NOTE' | translate }}</p>
+            <ul>
+              <li><span class="mono">owner&#64;mise.az</span> — {{ 'LOGIN.DEMO_OWNER' | translate }}</li>
+              <li><span class="mono">manager&#64;mise.az</span> — {{ 'LOGIN.DEMO_MANAGER' | translate }}</li>
+              <li><span class="mono">cashier&#64;mise.az</span> — {{ 'LOGIN.DEMO_CASHIER' | translate }}</li>
+              <li><span class="mono">other&#64;caspian.az</span> — {{ 'LOGIN.DEMO_OTHER' | translate }}</li>
+            </ul>
           </div>
-        </div>
-
-        <div class="demo-legend">
-          <div class="legend-title">{{ 'LOGIN.DEMO_HINT_TITLE' | translate }}</div>
-          <ul>
-            <li><span class="mono">owner&#64;mise.az</span> — {{ 'LOGIN.DEMO_HINT_OWNER' | translate }}</li>
-            <li><span class="mono">manager&#64;mise.az</span> — {{ 'LOGIN.DEMO_HINT_MANAGER' | translate }}</li>
-            <li><span class="mono">cashier&#64;mise.az</span> — {{ 'LOGIN.DEMO_HINT_CASHIER' | translate }}</li>
-            <li><span class="mono">other&#64;caspian.az</span> — {{ 'LOGIN.DEMO_HINT_OTHER' | translate }}</li>
-          </ul>
-          <div class="legend-note">{{ 'LOGIN.DEMO_HINT_PW' | translate }}</div>
-        </div>
+        } @else {
+          <div class="hero-foot">Mise</div>
+        }
       </section>
 
       <section class="form-panel">
         <div class="form-top">
-          <div class="lang-switch">
+          <div class="lang-switch" role="group" [attr.aria-label]="'LANG.LABEL' | translate">
             <svg lucideGlobe [size]="14"></svg>
             @for (code of langs; track code) {
               <button
@@ -72,17 +66,27 @@ import { LangCode } from '../../core/models';
         </div>
 
         <div class="form-card fade-in">
+          <div class="mobile-brand">
+            <svg viewBox="0 0 32 32" width="28" height="28" fill="none" aria-hidden="true">
+              <rect x="2" y="2" width="28" height="28" rx="8" fill="#0E7C66" />
+              <path d="M8 22V11L13.5 17.5L16 14.5L18.5 17.5L24 11V22" stroke="#F7F5F0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span class="logo-wordmark-dark">Mise</span>
+          </div>
+
           <h2>{{ 'LOGIN.TITLE' | translate }}</h2>
           <p class="subtitle">{{ 'LOGIN.SUBTITLE' | translate }}</p>
 
           @if (errorKey()) {
             <div class="mise-alert mise-alert-danger" role="alert" data-testid="login-error">
-              <svg lucideInfo [size]="16"></svg>
-              <span>{{ errorKey() | translate }}</span>
+              <div class="mise-alert-body">
+                <svg lucideInfo [size]="16" style="flex-shrink:0;margin-top:1px"></svg>
+                <span>{{ errorKey() | translate }}</span>
+              </div>
             </div>
           }
 
-          <form (ngSubmit)="submit()" class="login-form">
+          <form (ngSubmit)="submit()" class="login-form" novalidate>
             <div>
               <label class="mise-label" for="email">{{ 'LOGIN.EMAIL' | translate }}</label>
               <input
@@ -93,9 +97,15 @@ import { LangCode } from '../../core/models';
                 autocomplete="username"
                 required
                 data-testid="login-email"
+                [attr.aria-invalid]="emailError() ? 'true' : null"
+                [attr.aria-describedby]="emailError() ? 'login-email-err' : null"
                 [placeholder]="'LOGIN.EMAIL_PLACEHOLDER' | translate"
                 [(ngModel)]="email"
+                (ngModelChange)="emailError.set(false)"
               />
+              @if (emailError()) {
+                <span id="login-email-err" class="mise-field-error">{{ 'COMMON.REQUIRED_FIELD' | translate }}</span>
+              }
             </div>
 
             <div>
@@ -108,9 +118,15 @@ import { LangCode } from '../../core/models';
                 autocomplete="current-password"
                 required
                 data-testid="login-password"
+                [attr.aria-invalid]="passwordError() ? 'true' : null"
+                [attr.aria-describedby]="passwordError() ? 'login-pw-err' : null"
                 [placeholder]="'LOGIN.PASSWORD_PLACEHOLDER' | translate"
                 [(ngModel)]="password"
+                (ngModelChange)="passwordError.set(false)"
               />
+              @if (passwordError()) {
+                <span id="login-pw-err" class="mise-field-error">{{ 'COMMON.REQUIRED_FIELD' | translate }}</span>
+              }
             </div>
 
             <button
@@ -129,15 +145,13 @@ import { LangCode } from '../../core/models';
   styles: `
     .login-page {
       display: grid;
-      grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       min-height: 100vh;
+      min-height: 100dvh;
     }
 
     .hero-panel {
-      background:
-        radial-gradient(circle at 18% 12%, rgba(14, 124, 102, 0.28), transparent 48%),
-        radial-gradient(circle at 86% 88%, rgba(200, 100, 40, 0.16), transparent 44%),
-        #121923;
+      background: #121923;
       color: #f4f6f8;
       padding: 40px 48px;
       display: flex;
@@ -146,85 +160,73 @@ import { LangCode } from '../../core/models';
       gap: 32px;
     }
 
-    .hero-top {
+    .logo-row,
+    .mobile-brand {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
+      gap: 10px;
     }
 
-    .logo-row {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-
-    .logo-wordmark {
-      font-family: var(--font-display);
-      font-size: 26px;
-      font-weight: 700;
-      letter-spacing: -0.03em;
-    }
-
-    .hero-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 12px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
-      color: #82e5cd;
-      background: rgba(14, 124, 102, 0.2);
-      border: 1px solid rgba(130, 229, 205, 0.22);
-    }
-
-    .hero-copy h1 {
-      font-size: clamp(30px, 3.2vw, 44px);
-      line-height: 1.1;
-      color: #ffffff;
-      max-width: 18ch;
+    .mobile-brand {
+      display: none;
       margin-bottom: 16px;
     }
 
+    .logo-wordmark {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+
+    .logo-wordmark-dark {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+    }
+
+    .hero-copy h1 {
+      font-size: clamp(28px, 3vw, 38px);
+      line-height: 1.15;
+      color: #ffffff;
+      max-width: 18ch;
+      margin-bottom: 12px;
+    }
+
     .hero-copy p {
-      color: #a9b5c4;
-      font-size: 15.5px;
-      max-width: 48ch;
-      margin: 0 0 24px;
+      color: #c2ccd8;
+      font-size: 16px;
+      line-height: 24px;
+      max-width: 40ch;
+      margin: 0;
     }
 
-    .mode-strip {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .mode-tag {
-      padding: 5px 12px;
-      border-radius: 6px;
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.12);
+    .hero-foot {
       font-size: 12px;
-      font-weight: 600;
-      color: #e4ebf2;
+      color: #8c9aab;
     }
 
     .demo-legend {
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 12px;
-      padding: 16px 18px;
+      padding: 16px;
     }
 
     .legend-title {
-      font-size: 11px;
+      font-size: 12px;
       text-transform: uppercase;
-      letter-spacing: 0.08em;
+      letter-spacing: 0.06em;
       color: #82e5cd;
-      font-weight: 700;
-      margin-bottom: 8px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    .legend-note {
+      margin: 0 0 10px;
+      font-size: 13px;
+      color: #e4ebf2;
     }
 
     .demo-legend ul {
@@ -233,22 +235,16 @@ import { LangCode } from '../../core/models';
       padding: 0;
       display: flex;
       flex-direction: column;
-      gap: 5px;
-      font-size: 12.5px;
+      gap: 4px;
+      font-size: 12px;
       color: #cbd5e1;
-    }
-
-    .legend-note {
-      margin-top: 10px;
-      font-size: 11.5px;
-      color: #8c9aab;
     }
 
     .form-panel {
       background: var(--bg-canvas);
       display: flex;
       flex-direction: column;
-      padding: 28px 40px;
+      padding: 24px 32px;
     }
 
     .form-top {
@@ -260,71 +256,102 @@ import { LangCode } from '../../core/models';
       display: inline-flex;
       align-items: center;
       gap: 4px;
-      padding: 4px 6px;
+      padding: 4px;
       border-radius: 8px;
       border: 1px solid var(--border-subtle);
       background: var(--bg-surface);
-      color: var(--text-muted);
+      color: var(--text-secondary);
     }
 
     .lang-btn {
       border: none;
       background: transparent;
       color: var(--text-secondary);
-      font-size: 11.5px;
-      font-weight: 700;
-      padding: 4px 9px;
-      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      min-height: 28px;
+      padding: 4px 10px;
+      border-radius: 6px;
       cursor: pointer;
     }
 
     .lang-btn.active {
       background: var(--bg-rail);
-      color: #fff;
+      color: #ffffff;
     }
 
     .form-card {
       margin: auto;
       width: 100%;
-      max-width: 410px;
+      max-width: 400px;
       background: var(--bg-surface);
       border: 1px solid var(--border-subtle);
-      border-radius: 16px;
-      padding: 34px 32px;
-      box-shadow: var(--shadow-card);
+      border-radius: var(--radius-md);
+      padding: 32px;
     }
 
     .form-card h2 {
       font-size: 24px;
-      margin-bottom: 6px;
+      line-height: 30px;
+      margin-bottom: 8px;
     }
 
     .subtitle {
       color: var(--text-secondary);
-      font-size: 13.5px;
-      margin: 0 0 22px;
+      font-size: 14px;
+      line-height: 20px;
+      margin: 0 0 20px;
     }
 
     .login-form {
       display: flex;
       flex-direction: column;
       gap: 16px;
-      margin-top: 14px;
+      margin-top: 12px;
     }
 
     .submit-btn {
       width: 100%;
-      padding: 11px 16px;
-      font-size: 14px;
-      margin-top: 4px;
+      min-height: 44px;
     }
 
-    @media (max-width: 900px) {
+    @media (max-width: 899px) {
       .login-page {
         grid-template-columns: 1fr;
       }
+
+      .form-panel {
+        order: -1;
+        padding: 16px;
+      }
+
+      .form-card {
+        margin: 12px auto 8px;
+        padding: 24px 20px;
+      }
+
+      .mobile-brand {
+        display: flex;
+      }
+
       .hero-panel {
-        padding: 28px 24px;
+        display: none;
+      }
+
+      .hero-panel.has-demo {
+        display: flex;
+        padding: 20px 16px;
+        gap: 12px;
+      }
+
+      .hero-panel.has-demo .hero-top,
+      .hero-panel.has-demo .hero-copy {
+        display: none;
+      }
+
+      .lang-btn {
+        min-height: 36px;
+        min-width: 40px;
       }
     }
   `,
@@ -334,23 +361,34 @@ export class LoginComponent {
   private readonly router = inject(Router);
   readonly i18n = inject(I18nService);
   readonly langs: LangCode[] = ['az', 'ru', 'en'];
+  readonly demoMode =
+    environment.demoMode ||
+    (typeof window !== 'undefined' &&
+      (window as unknown as { __MISE_DEMO_MODE__?: boolean }).__MISE_DEMO_MODE__ === true);
 
   email = '';
   password = '';
   readonly loading = signal(false);
   readonly errorKey = signal('');
+  readonly emailError = signal(false);
+  readonly passwordError = signal(false);
 
   submit(): void {
     this.errorKey.set('');
+    const trimmedEmail = this.email.trim();
+    this.emailError.set(!trimmedEmail);
+    this.passwordError.set(!this.password);
+    if (!trimmedEmail || !this.password) return;
+
     this.loading.set(true);
-    this.auth.login(this.email.trim(), this.password).subscribe({
+    this.auth.login(trimmedEmail, this.password).subscribe({
       next: () => {
         this.loading.set(false);
         void this.router.navigate(['/dashboard']);
       },
-      error: () => {
+      error: (err: { status?: number }) => {
         this.loading.set(false);
-        this.errorKey.set('LOGIN.ERROR');
+        this.errorKey.set(err?.status === 0 ? 'LOGIN.NETWORK_ERROR' : 'LOGIN.ERROR');
       },
     });
   }
