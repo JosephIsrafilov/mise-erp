@@ -2003,11 +2003,24 @@ pub async fn products_list(
         }
         if !search.is_empty() {
             let pat = format!("%{search}%");
-            qb.push(" AND (p.name ILIKE ").push_bind(pat.clone())
-              .push(" OR p.sku ILIKE ").push_bind(pat.clone())
-              .push(" OR EXISTS (SELECT 1 FROM mise_barcodes bc WHERE bc.product_id = p.id AND bc.code ILIKE ").push_bind(pat.clone()).push(")")
-              .push(" OR EXISTS (SELECT 1 FROM mise_product_variants pv WHERE pv.product_id = p.id AND (pv.sku ILIKE ").push_bind(pat.clone())
-              .push(" OR pv.name ILIKE ").push_bind(pat).push(")))");
+            qb.push(" AND p.id IN (")
+                .push("SELECT p2.id FROM mise_products p2 WHERE p2.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND (p2.name ILIKE ")
+                .push_bind(pat.clone())
+                .push(" OR p2.sku ILIKE ")
+                .push_bind(pat.clone())
+                .push(") UNION SELECT pv.product_id FROM mise_product_variants pv WHERE pv.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND (pv.sku ILIKE ")
+                .push_bind(pat.clone())
+                .push(" OR pv.name ILIKE ")
+                .push_bind(pat.clone())
+                .push(") UNION SELECT bc.product_id FROM mise_barcodes bc WHERE bc.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND bc.code ILIKE ")
+                .push_bind(pat)
+                .push(")");
         }
         if low_stock {
             if let Some(bid) = branch_uuid {
@@ -3123,17 +3136,24 @@ pub async fn variants_search(
             .push(") AND v.is_archived = false AND v.is_active = true AND p.is_archived = false");
         if !search.is_empty() {
             let pat = format!("%{search}%");
-            qb.push(" AND (v.sku ILIKE ")
+            qb.push(" AND v.id IN (")
+                .push("SELECT v2.id FROM mise_product_variants v2 WHERE v2.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND (v2.sku ILIKE ")
                 .push_bind(pat.clone())
-                .push(" OR v.name ILIKE ")
+                .push(" OR v2.name ILIKE ")
                 .push_bind(pat.clone())
-                .push(" OR p.name ILIKE ")
+                .push(") UNION SELECT v2.id FROM mise_product_variants v2 JOIN mise_products p2 ON p2.id = v2.product_id WHERE p2.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND (p2.name ILIKE ")
                 .push_bind(pat.clone())
-                .push(" OR p.sku ILIKE ")
+                .push(" OR p2.sku ILIKE ")
                 .push_bind(pat.clone())
-                .push(" OR EXISTS (SELECT 1 FROM mise_barcodes bc WHERE bc.product_id = p.id AND (bc.variant_id = v.id OR bc.variant_id IS NULL) AND bc.code ILIKE ")
+                .push(") UNION SELECT v2.id FROM mise_product_variants v2 JOIN mise_barcodes bc ON bc.product_id = v2.product_id AND (bc.variant_id = v2.id OR bc.variant_id IS NULL) WHERE bc.company_id = ANY(")
+                .push_bind(comp_ids.clone())
+                .push(") AND bc.code ILIKE ")
                 .push_bind(pat)
-                .push("))");
+                .push(")");
         }
     };
 
