@@ -2,7 +2,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::{DateTime, NaiveDate, Utc};
-use mise_core::audit::record_audit_event;
+use mise_core::audit::{record_audit_event, record_audit_event_tx};
 use mise_core::auth::AuthUser;
 use mise_core::decimal::{fmt4, parse_decimal_field, q4, ZERO};
 use mise_core::rbac::user_has_permission;
@@ -178,6 +178,7 @@ struct BalanceRow {
     reserved_qty: Decimal,
     total_value: Decimal,
     avg_unit_cost: Decimal,
+    movement_version: i64,
 }
 
 async fn lock_or_create_balance_tx(
@@ -186,8 +187,8 @@ async fn lock_or_create_balance_tx(
     product_id: Uuid,
     variant_id: Uuid,
 ) -> AppResult<BalanceRow> {
-    if let Some(r) = sqlx::query_as::<_, (Uuid, Decimal, Decimal, Decimal, Decimal)>(
-        "SELECT id, on_hand_qty, reserved_qty, total_value, avg_unit_cost
+    if let Some(r) = sqlx::query_as::<_, (Uuid, Decimal, Decimal, Decimal, Decimal, i64)>(
+        "SELECT id, on_hand_qty, reserved_qty, total_value, avg_unit_cost, movement_version
          FROM mise_stock_balances WHERE location_id=$1 AND variant_id=$2 FOR UPDATE",
     )
     .bind(loc.id)
@@ -201,22 +202,23 @@ async fn lock_or_create_balance_tx(
             reserved_qty: r.2,
             total_value: r.3,
             avg_unit_cost: r.4,
+            movement_version: r.5,
         });
     }
     let now = Utc::now();
     sqlx::query(
         "INSERT INTO mise_stock_balances
          (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, product_id, variant_id,
-          on_hand_qty, reserved_qty, total_value, avg_unit_cost)
-         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,0,0,0,0)
+          on_hand_qty, reserved_qty, total_value, avg_unit_cost, movement_version)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,0,0,0,0,0)
          ON CONFLICT (location_id, variant_id) DO NOTHING",
     )
     .bind(Uuid::new_v4()).bind(now).bind(loc.organization_id).bind(loc.company_id).bind(loc.branch_id)
     .bind(loc.warehouse_id).bind(loc.id).bind(product_id).bind(variant_id)
     .execute(&mut **tx).await?;
 
-    let r: (Uuid, Decimal, Decimal, Decimal, Decimal) = sqlx::query_as(
-        "SELECT id, on_hand_qty, reserved_qty, total_value, avg_unit_cost
+    let r: (Uuid, Decimal, Decimal, Decimal, Decimal, i64) = sqlx::query_as(
+        "SELECT id, on_hand_qty, reserved_qty, total_value, avg_unit_cost, movement_version
          FROM mise_stock_balances WHERE location_id=$1 AND variant_id=$2 FOR UPDATE",
     )
     .bind(loc.id)
@@ -229,6 +231,7 @@ async fn lock_or_create_balance_tx(
         reserved_qty: r.2,
         total_value: r.3,
         avg_unit_cost: r.4,
+        movement_version: r.5,
     })
 }
 
@@ -267,6 +270,50 @@ pub async fn receive_stock_tx(
     supplier_id: Option<Uuid>,
     reference_type: &str,
     reference_id: &str,
+    reference_code: &str,
+    idempotency_key: &str,
+    notes: &str,
+    actor_id: Option<Uuid>,
+) -> AppResult<(Uuid, Uuid, Decimal, Decimal)> {
+    receive_stock_with_source_tx(
+        tx,
+        loc,
+        product_id,
+        variant_id,
+        qty,
+        unit_cost,
+        movement_type,
+        batch_number,
+        expiry_date,
+        received_at,
+        supplier_id,
+        reference_type,
+        reference_id,
+        "",
+        reference_code,
+        idempotency_key,
+        notes,
+        actor_id,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn receive_stock_with_source_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    loc: &LocationCtx,
+    product_id: Uuid,
+    variant_id: Uuid,
+    qty: Decimal,
+    unit_cost: Decimal,
+    movement_type: &str,
+    batch_number: &str,
+    expiry_date: Option<NaiveDate>,
+    received_at: Option<DateTime<Utc>>,
+    supplier_id: Option<Uuid>,
+    reference_type: &str,
+    reference_id: &str,
+    source_line_id: &str,
     reference_code: &str,
     idempotency_key: &str,
     notes: &str,
@@ -341,12 +388,12 @@ pub async fn receive_stock_tx(
          (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, product_id, variant_id,
           batch_number, received_at, expiry_date, unit_cost, initial_qty, remaining_qty, supplier_id,
           source_doc_type, source_doc_id, source_line_id, is_quarantined, is_damaged, idempotency_key)
-         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14,$15,$16,$17,'',$18,$19,$20)",
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14,$15,$16,$17,$18,$19,$20,$21)",
     )
     .bind(batch_id).bind(Utc::now()).bind(loc.organization_id).bind(loc.company_id).bind(loc.branch_id)
     .bind(loc.warehouse_id).bind(loc.id).bind(product_id).bind(variant_id)
     .bind(&lot).bind(now).bind(expiry_date).bind(cost_d).bind(qty_d).bind(supplier_id)
-    .bind(reference_type).bind(reference_id).bind(quarantined).bind(damaged).bind(&batch_idem)
+    .bind(reference_type).bind(reference_id).bind(source_line_id).bind(quarantined).bind(damaged).bind(&batch_idem)
     .execute(&mut **tx).await?;
 
     sqlx::query(
@@ -374,7 +421,7 @@ pub async fn receive_stock_tx(
     let (new_val, new_avg) = calc_avg(bal.on_hand_qty, q4(bal.total_value + total_cost));
     bal.total_value = new_val;
     bal.avg_unit_cost = new_avg;
-    sqlx::query("UPDATE mise_stock_balances SET on_hand_qty=$1, total_value=$2, avg_unit_cost=$3, updated_at=$4 WHERE id=$5")
+    sqlx::query("UPDATE mise_stock_balances SET on_hand_qty=$1, total_value=$2, avg_unit_cost=$3, movement_version=movement_version+1, updated_at=$4 WHERE id=$5")
         .bind(bal.on_hand_qty).bind(bal.total_value).bind(bal.avg_unit_cost).bind(Utc::now()).bind(bal.id)
         .execute(&mut **tx).await?;
 
@@ -571,8 +618,181 @@ pub async fn issue_stock_fifo_tx(
     let (new_val, new_avg) = calc_avg(bal.on_hand_qty, if raw_val > ZERO { raw_val } else { ZERO });
     bal.total_value = new_val;
     bal.avg_unit_cost = new_avg;
-    sqlx::query("UPDATE mise_stock_balances SET on_hand_qty=$1, reserved_qty=$2, total_value=$3, avg_unit_cost=$4, updated_at=$5 WHERE id=$6")
+    sqlx::query("UPDATE mise_stock_balances SET on_hand_qty=$1, reserved_qty=$2, total_value=$3, avg_unit_cost=$4, movement_version=movement_version+1, updated_at=$5 WHERE id=$6")
         .bind(bal.on_hand_qty).bind(bal.reserved_qty).bind(bal.total_value).bind(bal.avg_unit_cost).bind(now_upd).bind(bal.id)
+        .execute(&mut **tx).await?;
+
+    Ok((mov_id, unit_cost, total_cost, slices))
+}
+
+/// Issue exact in-transit batches linked to a specific transfer and line.
+/// Never falls back to general FIFO by SKU across other transfers.
+#[allow(clippy::too_many_arguments)]
+pub async fn issue_transit_batches_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    transit_loc: &LocationCtx,
+    transfer_id: Uuid,
+    transfer_number: &str,
+    line_id: Uuid,
+    product_id: Uuid,
+    variant_id: Uuid,
+    sku: &str,
+    qty: Decimal,
+    posted_at: Option<DateTime<Utc>>,
+    actor_id: Option<Uuid>,
+) -> AppResult<(Uuid, Decimal, Decimal, Vec<FifoSlice>)> {
+    let qty_d = q4(qty);
+    if qty_d <= ZERO {
+        return Err(AppError::BadRequest(
+            "Transit receive quantity must be greater than zero.".into(),
+        ));
+    }
+    let trf_id_str = transfer_id.to_string();
+    let line_id_str = line_id.to_string();
+    let idem_key = format!("trf:{transfer_id}:{line_id}:transit_out");
+
+    let mut bal = lock_or_create_balance_tx(tx, transit_loc, product_id, variant_id).await?;
+    if bal.on_hand_qty < qty_d {
+        return Err(AppError::ConflictJson(json!({
+            "code": "ambiguous_transit_batches",
+            "detail": format!("Insufficient transit balance for {sku} on transfer {transfer_number}."),
+            "transfer": transfer_number,
+            "transfer_id": trf_id_str,
+            "line_id": line_id_str,
+            "sku": sku,
+            "expected_qty": fmt4(qty_d),
+            "matched_qty": fmt4(bal.on_hand_qty),
+            "action_required": "reconcile_transit",
+        })));
+    }
+
+    type TransitBatchRow = (
+        Uuid,
+        String,
+        Option<NaiveDate>,
+        DateTime<Utc>,
+        Option<Uuid>,
+        Decimal,
+        Decimal,
+    );
+    let mut batches: Vec<TransitBatchRow> = sqlx::query_as(
+        "SELECT id, batch_number, expiry_date, received_at, supplier_id, remaining_qty, unit_cost
+         FROM mise_stock_batches
+         WHERE location_id=$1 AND variant_id=$2 AND remaining_qty > 0
+           AND source_doc_type='stock_transfer' AND source_doc_id=$3 AND source_line_id=$4
+         ORDER BY received_at ASC, created_at ASC, id ASC
+         FOR UPDATE",
+    )
+    .bind(transit_loc.id)
+    .bind(variant_id)
+    .bind(&trf_id_str)
+    .bind(&line_id_str)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    // Unambiguous legacy fallback: only if transfer has a single line for this variant and exact total qty matches.
+    if batches.is_empty() {
+        let same_var_lines: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM mise_stock_transfer_lines WHERE transfer_id=$1 AND variant_id=$2",
+        )
+        .bind(transfer_id)
+        .bind(variant_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if same_var_lines == 1 {
+            let legacy: Vec<TransitBatchRow> = sqlx::query_as(
+                "SELECT id, batch_number, expiry_date, received_at, supplier_id, remaining_qty, unit_cost
+                 FROM mise_stock_batches
+                 WHERE location_id=$1 AND variant_id=$2 AND remaining_qty > 0
+                   AND source_doc_type='stock_transfer' AND source_doc_id=$3 AND source_line_id=''
+                 ORDER BY received_at ASC, created_at ASC, id ASC
+                 FOR UPDATE",
+            )
+            .bind(transit_loc.id)
+            .bind(variant_id)
+            .bind(&trf_id_str)
+            .fetch_all(&mut **tx)
+            .await?;
+            let legacy_sum: Decimal = legacy.iter().fold(ZERO, |acc, b| q4(acc + b.5));
+            if !legacy.is_empty() && legacy_sum == qty_d {
+                batches = legacy;
+            }
+        }
+    }
+
+    let matched_sum: Decimal = batches.iter().fold(ZERO, |acc, b| q4(acc + b.5));
+    if batches.is_empty() || matched_sum != qty_d {
+        return Err(AppError::ConflictJson(json!({
+            "code": "ambiguous_transit_batches",
+            "detail": format!(
+                "Cannot uniquely match transit batches for {sku} on transfer {transfer_number} (line {line_id_str}): expected {qty_d}, matched {matched_sum}. Manual reconciliation required."
+            ),
+            "transfer": transfer_number,
+            "transfer_id": trf_id_str,
+            "line_id": line_id_str,
+            "sku": sku,
+            "expected_qty": fmt4(qty_d),
+            "matched_qty": fmt4(matched_sum),
+            "action_required": "reconcile_transit",
+        })));
+    }
+
+    let now_upd = Utc::now();
+    let mut slices = Vec::with_capacity(batches.len());
+    let mut total_cost = ZERO;
+    for (bid, bnum, exp, rec_at, sup_id, rem_qty, ucost) in batches {
+        let slice_cost = q4(rem_qty * ucost);
+        sqlx::query("UPDATE mise_stock_batches SET remaining_qty=0, updated_at=$1 WHERE id=$2")
+            .bind(now_upd)
+            .bind(bid)
+            .execute(&mut **tx)
+            .await?;
+        slices.push(FifoSlice {
+            batch_id: bid,
+            batch_number: bnum,
+            expiry_date: exp,
+            received_at: rec_at,
+            supplier_id: sup_id,
+            qty: rem_qty,
+            unit_cost: ucost,
+            total_cost: slice_cost,
+        });
+        total_cost = q4(total_cost + slice_cost);
+    }
+
+    let unit_cost = q4(total_cost / qty_d);
+    let now = posted_at.unwrap_or(now_upd);
+    let mov_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO mise_stock_movements
+         (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, product_id, variant_id,
+          movement_type, direction, qty, unit_cost, total_cost, reference_type, reference_id, reference_code,
+          reversal_of_id, idempotency_key, notes, posted_at, created_by_id)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,'transfer_out','out',$10,$11,$12,'stock_transfer_receive',$13,$14,NULL,$15,$16,$17,$18)",
+    )
+    .bind(mov_id).bind(now_upd).bind(transit_loc.organization_id).bind(transit_loc.company_id).bind(transit_loc.branch_id)
+    .bind(transit_loc.warehouse_id).bind(transit_loc.id).bind(product_id).bind(variant_id)
+    .bind(qty_d).bind(unit_cost).bind(total_cost).bind(&trf_id_str).bind(transfer_number)
+    .bind(&idem_key).bind(format!("Transfer {transfer_number} transit out (line {line_id_str})"))
+    .bind(now).bind(actor_id)
+    .execute(&mut **tx).await?;
+
+    for s in &slices {
+        sqlx::query(
+            "INSERT INTO mise_stock_movement_allocations (id, created_at, updated_at, movement_id, batch_id, qty, unit_cost, total_cost)
+             VALUES ($1,$2,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(Uuid::new_v4()).bind(now_upd).bind(mov_id).bind(s.batch_id).bind(s.qty).bind(s.unit_cost).bind(s.total_cost)
+        .execute(&mut **tx).await?;
+    }
+
+    bal.on_hand_qty = q4(bal.on_hand_qty - qty_d);
+    let raw_val = q4(bal.total_value - total_cost);
+    let (new_val, new_avg) = calc_avg(bal.on_hand_qty, if raw_val > ZERO { raw_val } else { ZERO });
+    bal.total_value = new_val;
+    bal.avg_unit_cost = new_avg;
+    sqlx::query("UPDATE mise_stock_balances SET on_hand_qty=$1, total_value=$2, avg_unit_cost=$3, movement_version=movement_version+1, updated_at=$4 WHERE id=$5")
+        .bind(bal.on_hand_qty).bind(bal.total_value).bind(bal.avg_unit_cost).bind(now_upd).bind(bal.id)
         .execute(&mut **tx).await?;
 
     Ok((mov_id, unit_cost, total_cost, slices))
@@ -594,7 +814,7 @@ async fn require_wh_perm(
     )
     .await?
     {
-        let _ = record_audit_event(
+        if let Err(e) = record_audit_event(
             &state.pool,
             "access.denied",
             "inventory",
@@ -606,7 +826,10 @@ async fn require_wh_perm(
             Some(scope.branch_id),
             json!({"missing_permission": perm_code}),
         )
-        .await;
+        .await
+        {
+            tracing::error!(error = %e, "failed to record access.denied audit event");
+        }
         return Err(AppError::Forbidden(format!(
             "Permission '{perm_code}' is required."
         )));
@@ -831,6 +1054,7 @@ pub struct InvQuery {
     pub location_type: Option<String>,
     pub movement_type: Option<String>,
     pub variant_id: Option<String>,
+    pub variant_ids: Option<String>,
     pub only_available: Option<String>,
     pub low_stock: Option<String>,
     pub status: Option<String>,
@@ -914,6 +1138,25 @@ pub async fn balances_list(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let low_stock = q.low_stock.as_deref() == Some("true");
+    let variant_ids_filter: Option<Vec<Uuid>> = if let Some(ref raw_ids) = q.variant_ids {
+        let parts: Vec<&str> = raw_ids
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(100)
+            .collect();
+        if parts.is_empty() {
+            None
+        } else {
+            let mut parsed = Vec::with_capacity(parts.len());
+            for p in parts {
+                parsed.push(parse_uuid_param(p, "variant_ids")?);
+            }
+            Some(parsed)
+        }
+    } else {
+        None
+    };
 
     let push_f = |qb: &mut QueryBuilder<'_, Postgres>| {
         qb.push(" WHERE sb.warehouse_id = ANY(")
@@ -921,6 +1164,11 @@ pub async fn balances_list(
             .push(")");
         if let Some(ref lt) = loc_type {
             qb.push(" AND l.location_type = ").push_bind(lt.clone());
+        }
+        if let Some(ref vids) = variant_ids_filter {
+            qb.push(" AND sb.variant_id = ANY(")
+                .push_bind(vids.clone())
+                .push(")");
         }
         if !search.is_empty() {
             let pat = format!("%{search}%");
@@ -1276,10 +1524,8 @@ pub async fn direct_receive(
         Some(user.id),
     )
     .await?;
-    tx.commit().await?;
-
-    let _ = record_audit_event(
-        &state.pool,
+    record_audit_event_tx(
+        &mut tx,
         "inventory.receipt",
         "stock_movement",
         &mov_id.to_string(),
@@ -1290,7 +1536,8 @@ pub async fn direct_receive(
         Some(scope.branch_id),
         json!({"sku": sku, "qty": fmt4(qty)}),
     )
-    .await;
+    .await?;
+    tx.commit().await?;
     let include_cost = user_has_permission(
         &state.pool,
         user.id,
@@ -1378,10 +1625,8 @@ pub async fn direct_issue(
         Some(user.id),
     )
     .await?;
-    tx.commit().await?;
-
-    let _ = record_audit_event(
-        &state.pool,
+    record_audit_event_tx(
+        &mut tx,
         "inventory.issue",
         "stock_movement",
         &mov_id.to_string(),
@@ -1392,7 +1637,8 @@ pub async fn direct_issue(
         Some(scope.branch_id),
         json!({"sku": sku, "qty": fmt4(qty), "batches_used": slices.len()}),
     )
-    .await;
+    .await?;
+    tx.commit().await?;
     let include_cost = user_has_permission(
         &state.pool,
         user.id,
@@ -1596,10 +1842,8 @@ pub async fn reservations_create(
     ).bind(res_id).bind(now).bind(loc.organization_id).bind(loc.company_id).bind(loc.branch_id)
      .bind(loc.warehouse_id).bind(loc.id).bind(prod_id).bind(var_id).bind(qty_d)
      .bind(ref_type).bind(ref_id).bind(idem).bind(notes).bind(user.id).execute(&mut *tx).await?;
-    tx.commit().await?;
-
-    let _ = record_audit_event(
-        &state.pool,
+    record_audit_event_tx(
+        &mut tx,
         "inventory.reserved",
         "stock_reservation",
         &res_id.to_string(),
@@ -1610,7 +1854,8 @@ pub async fn reservations_create(
         Some(scope.branch_id),
         json!({"sku": sku, "qty": fmt4(qty_d)}),
     )
-    .await;
+    .await?;
+    tx.commit().await?;
     Ok((
         StatusCode::CREATED,
         Json(fetch_reservation_dto(&state, res_id).await?),
@@ -1657,10 +1902,8 @@ pub async fn reservation_release(
         .await?;
     sqlx::query("UPDATE mise_stock_reservations SET status='released', released_at=$1, released_by_id=$2, updated_at=$1 WHERE id=$3")
         .bind(now).bind(user.id).bind(res_id).execute(&mut *tx).await?;
-    tx.commit().await?;
-
-    let _ = record_audit_event(
-        &state.pool,
+    record_audit_event_tx(
+        &mut tx,
         "inventory.reservation_released",
         "stock_reservation",
         &res_id.to_string(),
@@ -1671,7 +1914,8 @@ pub async fn reservation_release(
         Some(scope.branch_id),
         json!({"qty": fmt4(qty)}),
     )
-    .await;
+    .await?;
+    tx.commit().await?;
     Ok(Json(fetch_reservation_dto(&state, res_id).await?))
 }
 
@@ -1970,7 +2214,8 @@ pub async fn transfer_post(
         )
         .await?;
         for (idx, s) in slices.iter().enumerate() {
-            receive_stock_tx(
+            let line_id_str = line_id.to_string();
+            receive_stock_with_source_tx(
                 &mut tx,
                 &tgt_loc,
                 *prod_id,
@@ -1984,6 +2229,7 @@ pub async fn transfer_post(
                 s.supplier_id,
                 "stock_transfer",
                 &trf_id.to_string(),
+                &line_id_str,
                 &number,
                 &format!("trf:{trf_id}:{line_id}:in:{idx}"),
                 &format!("Transfer {number} in"),
@@ -2008,10 +2254,8 @@ pub async fn transfer_post(
     sqlx::query("UPDATE mise_stock_transfers SET transit_location_id=$1, status=$2, dispatched_at=$3, received_at=$4, posted_by_id=$5, idempotency_key=$6, updated_at=$3 WHERE id=$7")
         .bind(transit_loc_id).bind(new_status).bind(now).bind(rec_at).bind(user.id).bind(&final_idem).bind(trf_id)
         .execute(&mut *tx).await?;
-    tx.commit().await?;
-
-    let _ = record_audit_event(
-        &state.pool,
+    record_audit_event_tx(
+        &mut tx,
         "inventory.transfer_posted",
         "stock_transfer",
         &trf_id.to_string(),
@@ -2022,7 +2266,8 @@ pub async fn transfer_post(
         Some(src_scope.branch_id),
         json!({"number": number, "status": new_status, "lines": lines.len()}),
     )
-    .await;
+    .await?;
+    tx.commit().await?;
     let include_cost = can_view_cost_wh(&state, user.id, &[src_scope, dst_scope]).await?;
     Ok(Json(
         fetch_transfer_dto(&state, trf_id, include_cost).await?,
@@ -2033,9 +2278,16 @@ pub async fn transfer_receive(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    body: Option<Json<Value>>,
 ) -> AppResult<Json<Value>> {
     let user = state.require_user(&headers).await?;
     let trf_id = parse_uuid_param(&id, "id")?;
+    let idem = body
+        .as_ref()
+        .and_then(|b| b.get("idempotency_key"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let wh_pair: Option<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT source_warehouse_id, dest_warehouse_id FROM mise_stock_transfers WHERE id=$1",
     )
@@ -2051,6 +2303,24 @@ pub async fn transfer_receive(
     let (number, transit_loc_id, dst_loc_id, status): (String, Option<Uuid>, Uuid, String) = sqlx::query_as(
         "SELECT number, transit_location_id, dest_location_id, status FROM mise_stock_transfers WHERE id=$1 FOR UPDATE",
     ).bind(trf_id).fetch_one(&mut *tx).await?;
+    if status == "posted" && !idem.is_empty() {
+        let matched: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM mise_audit_logs
+             WHERE action='inventory.transfer_received' AND resource_id=$1
+               AND metadata->>'idempotency_key' = $2 LIMIT 1",
+        )
+        .bind(trf_id.to_string())
+        .bind(&idem)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if matched.is_some() {
+            tx.commit().await?;
+            let include_cost = can_view_cost_wh(&state, user.id, &[src_scope, dst_scope]).await?;
+            return Ok(Json(
+                fetch_transfer_dto(&state, trf_id, include_cost).await?,
+            ));
+        }
+    }
     if status != "in_transit" {
         return Err(AppError::Conflict(
             "Only IN_TRANSIT transfers can be received.".into(),
@@ -2061,31 +2331,27 @@ pub async fn transfer_receive(
     let transit_loc = load_location_ctx_tx(&mut tx, tl).await?;
     let dst_loc = load_location_ctx_tx(&mut tx, dst_loc_id).await?;
     let lines: Vec<(Uuid, Uuid, Uuid, String, Decimal)> = sqlx::query_as(
-        "SELECT l.id, l.product_id, l.variant_id, v.sku, l.qty FROM mise_stock_transfer_lines l JOIN mise_product_variants v ON v.id = l.variant_id WHERE l.transfer_id=$1 ORDER BY l.id",
+        "SELECT l.id, l.product_id, l.variant_id, v.sku, l.qty FROM mise_stock_transfer_lines l JOIN mise_product_variants v ON v.id = l.variant_id WHERE l.transfer_id=$1 ORDER BY l.variant_id, l.id",
     ).bind(trf_id).fetch_all(&mut *tx).await?;
     let now = Utc::now();
     for (line_id, prod_id, var_id, sku, qty) in &lines {
-        let (_, _, _, slices) = issue_stock_fifo_tx(
+        let (_, _, _, slices) = issue_transit_batches_tx(
             &mut tx,
             &transit_loc,
+            trf_id,
+            &number,
+            *line_id,
             *prod_id,
             *var_id,
             sku,
             *qty,
-            "transfer_out",
-            "stock_transfer_receive",
-            &trf_id.to_string(),
-            &number,
-            &format!("trf:{trf_id}:{line_id}:transit_out"),
-            false,
-            true,
             Some(now),
-            "",
             Some(user.id),
         )
         .await?;
+        let line_id_str = line_id.to_string();
         for (idx, s) in slices.iter().enumerate() {
-            receive_stock_tx(
+            receive_stock_with_source_tx(
                 &mut tx,
                 &dst_loc,
                 *prod_id,
@@ -2099,19 +2365,18 @@ pub async fn transfer_receive(
                 s.supplier_id,
                 "stock_transfer_receive",
                 &trf_id.to_string(),
+                &line_id_str,
                 &number,
                 &format!("trf:{trf_id}:{line_id}:dest_in:{idx}"),
-                "",
+                &format!("Transfer {number} received (line {line_id_str})"),
                 Some(user.id),
             )
             .await?;
         }
     }
     sqlx::query("UPDATE mise_stock_transfers SET status='posted', received_at=$1, updated_at=$1 WHERE id=$2").bind(now).bind(trf_id).execute(&mut *tx).await?;
-    tx.commit().await?;
-
-    let _ = record_audit_event(
-        &state.pool,
+    record_audit_event_tx(
+        &mut tx,
         "inventory.transfer_received",
         "stock_transfer",
         &trf_id.to_string(),
@@ -2120,9 +2385,14 @@ pub async fn transfer_receive(
         Some(dst_scope.organization_id),
         Some(dst_scope.company_id),
         Some(dst_scope.branch_id),
-        json!({"number": number}),
+        if idem.is_empty() {
+            json!({"number": number, "lines": lines.len()})
+        } else {
+            json!({"number": number, "lines": lines.len(), "idempotency_key": idem})
+        },
     )
-    .await;
+    .await?;
+    tx.commit().await?;
     let include_cost = can_view_cost_wh(&state, user.id, &[src_scope, dst_scope]).await?;
     Ok(Json(
         fetch_transfer_dto(&state, trf_id, include_cost).await?,
@@ -2518,10 +2788,8 @@ pub async fn adjustment_post(
     };
     sqlx::query("UPDATE mise_stock_adjustments SET status='posted', total_cost=$1, posted_at=$2, posted_by_id=$3, idempotency_key=$4, updated_at=$2 WHERE id=$5")
         .bind(total_cost).bind(now).bind(user.id).bind(&final_idem).bind(adj_id).execute(&mut *tx).await?;
-    tx.commit().await?;
-
-    let _ = record_audit_event(
-        &state.pool,
+    record_audit_event_tx(
+        &mut tx,
         "inventory.adjustment_posted",
         "stock_adjustment",
         &adj_id.to_string(),
@@ -2532,7 +2800,8 @@ pub async fn adjustment_post(
         Some(scope.branch_id),
         json!({"number": number, "reason": reason, "lines": lines.len()}),
     )
-    .await;
+    .await?;
+    tx.commit().await?;
     let include_cost = user_has_permission(
         &state.pool,
         user.id,
@@ -2549,40 +2818,15 @@ pub async fn adjustment_post(
 // ---------- Inventory Counts ----------
 
 async fn fetch_count_dto(state: &AppState, id: Uuid, include_cost: bool) -> AppResult<Value> {
-    type CountHeaderRow = (
-        Uuid,
-        Uuid,
-        Uuid,
-        Uuid,
-        String,
-        Uuid,
-        String,
-        String,
-        String,
-        String,
-        Option<DateTime<Utc>>,
-        DateTime<Utc>,
-    );
-    let r: CountHeaderRow = sqlx::query_as(
-        "SELECT c.id, c.company_id, c.branch_id, c.warehouse_id, w.name, c.location_id, l.code, c.number, c.status, c.notes, c.posted_at, c.created_at
+    #[allow(clippy::type_complexity)]
+    let r: (Uuid, Uuid, Uuid, Uuid, String, Uuid, String, String, String, String, DateTime<Utc>, Option<Uuid>, Option<DateTime<Utc>>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT c.id, c.company_id, c.branch_id, c.warehouse_id, w.name, c.location_id, l.code, c.number, c.status, c.notes, c.counted_at, c.created_by_id, c.posted_at, c.created_at
          FROM mise_inventory_counts c JOIN mise_warehouses w ON w.id = c.warehouse_id JOIN mise_stock_locations l ON l.id = c.location_id
          WHERE c.id=$1",
     ).bind(id).fetch_one(&state.pool).await?;
-    type CountLineDtoRow = (
-        Uuid,
-        Uuid,
-        String,
-        Uuid,
-        String,
-        Decimal,
-        Decimal,
-        Decimal,
-        Decimal,
-        Decimal,
-        String,
-    );
-    let line_rows: Vec<CountLineDtoRow> = sqlx::query_as(
-        "SELECT l.id, l.product_id, p.name, l.variant_id, v.sku, l.system_qty, l.counted_qty, l.variance_qty, l.unit_cost, l.total_cost_impact, l.notes
+    #[allow(clippy::type_complexity)]
+    let line_rows: Vec<(Uuid, Uuid, String, Uuid, String, Decimal, Decimal, Decimal, Decimal, Decimal, i64, String)> = sqlx::query_as(
+        "SELECT l.id, l.product_id, p.name, l.variant_id, v.sku, l.system_qty, l.counted_qty, l.variance_qty, l.unit_cost, l.total_cost_impact, l.baseline_movement_version, l.notes
          FROM mise_inventory_count_lines l JOIN mise_products p ON p.id = l.product_id JOIN mise_product_variants v ON v.id = l.variant_id
          WHERE l.inventory_count_id=$1 ORDER BY l.id",
     ).bind(id).fetch_all(&state.pool).await?;
@@ -2592,7 +2836,8 @@ async fn fetch_count_dto(state: &AppState, id: Uuid, include_cost: bool) -> AppR
             let mut lo = json!({
                 "id": l.0, "product": l.1, "product_name": l.2, "variant": l.3, "variant_sku": l.4,
                 "system_qty": fmt4(l.5), "counted_qty": fmt4(l.6), "variance_qty": fmt4(l.7),
-                "unit_cost": fmt4(l.8), "total_cost_impact": fmt4(l.9), "notes": l.10,
+                "unit_cost": fmt4(l.8), "total_cost_impact": fmt4(l.9),
+                "baseline_movement_version": l.10, "notes": l.11,
             });
             if !include_cost {
                 strip_keys(&mut lo, &["unit_cost", "total_cost_impact"]);
@@ -2603,7 +2848,7 @@ async fn fetch_count_dto(state: &AppState, id: Uuid, include_cost: bool) -> AppR
     Ok(json!({
         "id": r.0, "company": r.1, "branch": r.2, "warehouse": r.3, "warehouse_name": r.4,
         "location": r.5, "location_code": r.6, "number": r.7, "status": r.8,
-        "notes": r.9, "posted_at": r.10, "lines": lines, "created_at": r.11,
+        "notes": r.9, "counted_at": r.10, "created_by": r.11, "posted_at": r.12, "lines": lines, "created_at": r.13,
     }))
 }
 
@@ -2662,6 +2907,21 @@ pub async fn counts_create(
     };
     let cnt_id = Uuid::new_v4();
     let now = Utc::now();
+    // Explicit count snapshot timestamp: captured when the count draft is created (or supplied past timestamp).
+    let counted_at: DateTime<Utc> = match body.get("counted_at").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => {
+            let parsed = DateTime::parse_from_rfc3339(raw.trim())
+                .map_err(|_| AppError::BadRequest("Invalid RFC3339 counted_at timestamp.".into()))?
+                .with_timezone(&Utc);
+            if parsed > now + chrono::Duration::seconds(60) {
+                return Err(AppError::BadRequest(
+                    "counted_at cannot be in the future.".into(),
+                ));
+            }
+            parsed
+        }
+        _ => now,
+    };
     let number = body
         .get("number")
         .and_then(|v| v.as_str())
@@ -2671,41 +2931,65 @@ pub async fn counts_create(
     let notes = body.get("notes").and_then(|v| v.as_str()).unwrap_or("");
     sqlx::query(
         "INSERT INTO mise_inventory_counts
-         (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, number, status, idempotency_key, notes, posted_at, created_by_id, posted_by_id)
-         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,'draft','',$9,NULL,$10,NULL)",
+         (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, number, status, idempotency_key, notes, counted_at, posted_at, created_by_id, posted_by_id)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,'draft','',$9,$10,NULL,$11,NULL)",
     ).bind(cnt_id).bind(now).bind(scope.organization_id).bind(scope.company_id).bind(scope.branch_id)
-     .bind(wh_id).bind(loc_id).bind(&number).bind(notes).bind(user.id).execute(&mut *tx).await?;
+     .bind(wh_id).bind(loc_id).bind(&number).bind(notes).bind(counted_at).bind(user.id).execute(&mut *tx).await?;
+    let mut seen_variants = std::collections::BTreeSet::new();
     for item in lines {
         let vid = parse_uuid_param(
             item.get("variant").and_then(|v| v.as_str()).unwrap_or(""),
             "variant",
         )?;
+        if !seen_variants.insert(vid) {
+            return Err(AppError::BadRequest(
+                "Duplicate variant in inventory count document.".into(),
+            ));
+        }
         let counted = q4(parse_decimal_field(
             item.get("counted_qty").unwrap_or(&Value::Null),
             "counted_qty",
         )
         .map_err(AppError::BadRequest)?);
+        if counted < ZERO {
+            return Err(AppError::BadRequest(
+                "Counted quantity cannot be negative.".into(),
+            ));
+        }
         let ucost = match item.get("unit_cost") {
             Some(v) => q4(parse_decimal_field(v, "unit_cost").map_err(AppError::BadRequest)?),
             None => ZERO,
         };
         let lnotes = item.get("notes").and_then(|v| v.as_str()).unwrap_or("");
         let (pid, _, _, _) = validate_variant_tx(&mut tx, vid, scope.company_id).await?;
-        let sys_qty: Decimal = sqlx::query_scalar(
-            "SELECT on_hand_qty FROM mise_stock_balances WHERE location_id=$1 AND variant_id=$2",
+        let snap: Option<(Decimal, i64)> = sqlx::query_as(
+            "SELECT on_hand_qty, movement_version FROM mise_stock_balances WHERE location_id=$1 AND variant_id=$2",
         )
         .bind(loc_id)
         .bind(vid)
         .fetch_optional(&mut *tx)
-        .await?
-        .unwrap_or(ZERO);
+        .await?;
+        let (sys_qty, base_ver) = snap.unwrap_or((ZERO, 0));
         sqlx::query(
             "INSERT INTO mise_inventory_count_lines
-             (id, created_at, updated_at, inventory_count_id, product_id, variant_id, system_qty, counted_qty, variance_qty, unit_cost, total_cost_impact, notes)
-             VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,0,$10)",
-        ).bind(Uuid::new_v4()).bind(now).bind(cnt_id).bind(pid).bind(vid).bind(sys_qty).bind(counted).bind(q4(counted - sys_qty)).bind(ucost).bind(lnotes)
+             (id, created_at, updated_at, inventory_count_id, product_id, variant_id, system_qty, counted_qty, variance_qty, unit_cost, total_cost_impact, baseline_movement_version, notes)
+             VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,0,$10,$11)",
+        ).bind(Uuid::new_v4()).bind(now).bind(cnt_id).bind(pid).bind(vid).bind(sys_qty).bind(counted).bind(q4(counted - sys_qty)).bind(ucost).bind(base_ver).bind(lnotes)
          .execute(&mut *tx).await?;
     }
+    record_audit_event_tx(
+        &mut tx,
+        "inventory.count_created",
+        "inventory_count",
+        &cnt_id.to_string(),
+        Some(user.id),
+        &user.email,
+        Some(scope.organization_id),
+        Some(scope.company_id),
+        Some(scope.branch_id),
+        json!({"number": number, "counted_at": counted_at, "lines": lines.len()}),
+    )
+    .await?;
     tx.commit().await?;
     let include_cost = user_has_permission(
         &state.pool,
@@ -2744,8 +3028,8 @@ pub async fn count_post(
     let scope = require_wh_perm(&state, &user, wh_id, "inventory.manage").await?;
 
     let mut tx = state.pool.begin().await?;
-    let (org_id, loc_id, number, status, cur_idem): (Uuid, Uuid, String, String, String) = sqlx::query_as(
-        "SELECT organization_id, location_id, number, status, idempotency_key FROM mise_inventory_counts WHERE id=$1 FOR UPDATE",
+    let (org_id, loc_id, number, status, cur_idem, counted_at): (Uuid, Uuid, String, String, String, DateTime<Utc>) = sqlx::query_as(
+        "SELECT organization_id, location_id, number, status, idempotency_key, counted_at FROM mise_inventory_counts WHERE id=$1 FOR UPDATE",
     ).bind(cnt_id).fetch_one(&mut *tx).await?;
     if !idem.is_empty() {
         let holder: Option<String> = sqlx::query_scalar("SELECT number FROM mise_inventory_counts WHERE organization_id=$1 AND idempotency_key=$2 AND id <> $3 LIMIT 1")
@@ -2774,11 +3058,11 @@ pub async fn count_post(
         )));
     }
     let loc = load_location_ctx_tx(&mut tx, loc_id).await?;
-    type CountPostLineRow = (Uuid, Uuid, Uuid, String, Decimal, Decimal, Decimal, String);
-    let lines: Vec<CountPostLineRow> = sqlx::query_as(
-        "SELECT l.id, l.product_id, l.variant_id, v.sku, l.counted_qty, l.unit_cost, COALESCE(v.purchase_price, p.purchase_price), l.notes
+    #[allow(clippy::type_complexity)]
+    let lines: Vec<(Uuid, Uuid, Uuid, String, Decimal, Decimal, i64, Decimal, Decimal, String)> = sqlx::query_as(
+        "SELECT l.id, l.product_id, l.variant_id, v.sku, l.system_qty, l.counted_qty, l.baseline_movement_version, l.unit_cost, COALESCE(v.purchase_price, p.purchase_price), l.notes
          FROM mise_inventory_count_lines l JOIN mise_product_variants v ON v.id = l.variant_id JOIN mise_products p ON p.id = l.product_id
-         WHERE l.inventory_count_id=$1 ORDER BY l.id",
+         WHERE l.inventory_count_id=$1 ORDER BY l.variant_id, l.id",
     ).bind(cnt_id).fetch_all(&mut *tx).await?;
     if lines.is_empty() {
         return Err(AppError::BadRequest(
@@ -2786,10 +3070,43 @@ pub async fn count_post(
         ));
     }
 
+    // Lock all balances in deterministic variant_id order and verify movement_version BEFORE any mutation.
+    let mut locked = Vec::with_capacity(lines.len());
+    let mut conflicts = Vec::new();
+    for line in &lines {
+        let bal = lock_or_create_balance_tx(&mut tx, &loc, line.1, line.2).await?;
+        if bal.movement_version != line.6 {
+            conflicts.push(json!({
+                "variant": line.2,
+                "sku": line.3,
+                "baseline_qty": fmt4(line.4),
+                "current_qty": fmt4(bal.on_hand_qty),
+                "baseline_movement_version": line.6,
+                "current_movement_version": bal.movement_version,
+                "counted_at": counted_at,
+            }));
+        }
+        locked.push(bal);
+    }
+    if !conflicts.is_empty() {
+        return Err(AppError::ConflictJson(json!({
+            "code": "stale_inventory_count",
+            "detail": format!(
+                "Inventory count {number} is outdated: stock movements occurred after counted_at. Please recount before posting."
+            ),
+            "action_required": "recount",
+            "counted_at": counted_at,
+            "conflicts": conflicts,
+        })));
+    }
+
     let now = Utc::now();
-    for (lid, prod_id, var_id, sku, counted, ucost, eff_cost, lnotes) in &lines {
-        let bal = lock_or_create_balance_tx(&mut tx, &loc, *prod_id, *var_id).await?;
-        let sys_qty = bal.on_hand_qty;
+    for (
+        (lid, prod_id, var_id, sku, sys_qty_snap, counted, _base_ver, ucost, eff_cost, lnotes),
+        bal,
+    ) in lines.iter().zip(locked.iter())
+    {
+        let sys_qty = *sys_qty_snap;
         let variance = q4(*counted - sys_qty);
         let note = if lnotes.is_empty() {
             format!("Inventory count {number}")
@@ -2849,8 +3166,9 @@ pub async fn count_post(
         } else {
             (bal.avg_unit_cost, ZERO)
         };
-        sqlx::query("UPDATE mise_inventory_count_lines SET system_qty=$1, variance_qty=$2, unit_cost=$3, total_cost_impact=$4, updated_at=$5 WHERE id=$6")
-            .bind(sys_qty).bind(variance).bind(line_uc).bind(impact).bind(now).bind(lid).execute(&mut *tx).await?;
+        // Preserve original system_qty snapshot, counted_at, and created_by_id!
+        sqlx::query("UPDATE mise_inventory_count_lines SET variance_qty=$1, unit_cost=$2, total_cost_impact=$3, updated_at=$4 WHERE id=$5")
+            .bind(variance).bind(line_uc).bind(impact).bind(now).bind(lid).execute(&mut *tx).await?;
     }
     let final_idem = if !idem.is_empty() && cur_idem.is_empty() {
         idem
@@ -2859,10 +3177,8 @@ pub async fn count_post(
     };
     sqlx::query("UPDATE mise_inventory_counts SET status='posted', posted_at=$1, posted_by_id=$2, idempotency_key=$3, updated_at=$1 WHERE id=$4")
         .bind(now).bind(user.id).bind(&final_idem).bind(cnt_id).execute(&mut *tx).await?;
-    tx.commit().await?;
-
-    let _ = record_audit_event(
-        &state.pool,
+    record_audit_event_tx(
+        &mut tx,
         "inventory.count_posted",
         "inventory_count",
         &cnt_id.to_string(),
@@ -2871,9 +3187,10 @@ pub async fn count_post(
         Some(scope.organization_id),
         Some(scope.company_id),
         Some(scope.branch_id),
-        json!({"number": number, "lines": lines.len()}),
+        json!({"number": number, "lines": lines.len(), "counted_at": counted_at}),
     )
-    .await;
+    .await?;
+    tx.commit().await?;
     let include_cost = user_has_permission(
         &state.pool,
         user.id,
@@ -2900,10 +3217,11 @@ pub async fn rebuild_stock_balances_for_company(
             .await?;
     }
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, Uuid, Uuid, Uuid, Decimal, Decimal)> = sqlx::query_as(
+    let rows: Vec<(Uuid, Uuid, Uuid, Uuid, Uuid, Uuid, Uuid, Decimal, Decimal, i64)> = sqlx::query_as(
         "SELECT organization_id, company_id, branch_id, warehouse_id, location_id, product_id, variant_id,
                 SUM(CASE WHEN direction = 'in' THEN qty ELSE -qty END)::numeric(18,4) AS net_qty,
-                SUM(CASE WHEN direction = 'in' THEN total_cost ELSE -total_cost END)::numeric(18,4) AS net_val
+                SUM(CASE WHEN direction = 'in' THEN total_cost ELSE -total_cost END)::numeric(18,4) AS net_val,
+                COUNT(*)::bigint AS mov_cnt
          FROM mise_stock_movements
          WHERE ($1::uuid IS NULL OR company_id = $1)
          GROUP BY organization_id, company_id, branch_id, warehouse_id, location_id, product_id, variant_id",
@@ -2921,7 +3239,7 @@ pub async fn rebuild_stock_balances_for_company(
 
     let now = Utc::now();
     let mut rebuilt = 0i64;
-    for (oid, cid, bid, wid, lid, pid, vid, net_qty, net_val) in rows {
+    for (oid, cid, bid, wid, lid, pid, vid, net_qty, net_val, mov_cnt) in rows {
         let on_hand = q4(net_qty);
         let val = if on_hand > ZERO && net_val > ZERO {
             q4(net_val)
@@ -2941,10 +3259,10 @@ pub async fn rebuild_stock_balances_for_company(
         sqlx::query(
             "INSERT INTO mise_stock_balances
              (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, product_id, variant_id,
-              on_hand_qty, reserved_qty, total_value, avg_unit_cost)
-             VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+              on_hand_qty, reserved_qty, total_value, avg_unit_cost, movement_version)
+             VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
         ).bind(Uuid::new_v4()).bind(now).bind(oid).bind(cid).bind(bid).bind(wid).bind(lid).bind(pid).bind(vid)
-         .bind(on_hand).bind(reserved).bind(val).bind(avg).execute(&mut **tx).await?;
+         .bind(on_hand).bind(reserved).bind(val).bind(avg).bind(mov_cnt).execute(&mut **tx).await?;
         rebuilt += 1;
     }
     Ok(rebuilt)

@@ -116,6 +116,7 @@ fn openapi_spec() -> Value {
             "/api/v1/catalog/price-lists/{id}/": { "get": {}, "patch": {}, "delete": {} },
             "/api/v1/catalog/price-lists/{price_list_id}/items/": { "get": {}, "post": {} },
             "/api/v1/catalog/products/": { "get": { "summary": "Paginated products (branch_id MAIN stock + low_stock)" }, "post": {} },
+            "/api/v1/catalog/variants/search/": { "get": { "summary": "Paginated variant search with barcodes (no N+1)" } },
             "/api/v1/catalog/products/bulk-update/": { "post": {} },
             "/api/v1/catalog/products/{id}/": { "get": {}, "patch": {}, "delete": {} },
             "/api/v1/catalog/products/{product_id}/variants/": { "get": {}, "post": {} },
@@ -308,6 +309,7 @@ fn build_router(state: AppState) -> Router {
             "/catalog/products/",
             get(catalog::products_list).post(catalog::products_create),
         )
+        .route("/catalog/variants/search/", get(catalog::variants_search))
         .route(
             "/catalog/products/bulk-update/",
             post(catalog::products_bulk_update),

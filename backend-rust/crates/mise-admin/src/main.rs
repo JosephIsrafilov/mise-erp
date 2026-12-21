@@ -41,8 +41,10 @@ enum Cmd {
     SeedDemo,
     /// Idempotently seed 58 catalog products, attributes, suppliers, FIFO batches & inventory documents.
     SeedCatalog,
-    /// Verify schema, balances-vs-ledger parity, FIFO invariants, and row counts.
+    /// Verify schema, bidirectional balances-vs-ledger parity, batches, reservations, transit, and movement versions.
     Verify,
+    /// Read-only report of open in_transit transfer lines with missing or ambiguous batch linkage.
+    TransitExceptions,
     /// Rebuild mise_stock_balances purely from immutable mise_stock_movements + active reservations.
     RebuildStock,
     /// Bulk-generate synthetic products + balances + batches for isolated performance benchmarks.
@@ -2912,21 +2914,211 @@ async fn verify(pool: &PgPool) -> anyhow::Result<()> {
         bail!("INVARIANT VIOLATION: {bad_batches} invalid batch rows");
     }
 
-    let drift: i64 = sqlx::query_scalar(
+    let drift_l2b: i64 = sqlx::query_scalar(
         "WITH ledger AS (
             SELECT location_id, variant_id,
-                   SUM(CASE WHEN direction='in' THEN qty ELSE -qty END) AS net_qty
+                   SUM(CASE WHEN direction='in' THEN qty ELSE -qty END)::numeric(18,4) AS net_qty,
+                   SUM(CASE WHEN direction='in' THEN total_cost ELSE -total_cost END)::numeric(18,4) AS net_val,
+                   COUNT(*)::bigint AS mov_cnt
             FROM mise_stock_movements GROUP BY location_id, variant_id
          )
          SELECT COUNT(*) FROM ledger l
          LEFT JOIN mise_stock_balances b ON b.location_id = l.location_id AND b.variant_id = l.variant_id
-         WHERE COALESCE(b.on_hand_qty, 0) <> l.net_qty",
-    ).fetch_one(pool).await?;
-    if drift > 0 {
-        bail!("INVARIANT VIOLATION: {drift} balances drift from StockMovement ledger");
+         WHERE COALESCE(b.on_hand_qty, 0) <> l.net_qty
+            OR (CASE WHEN l.net_qty > 0 AND l.net_val > 0 THEN l.net_val ELSE 0 END) <> COALESCE(b.total_value, 0)
+            OR COALESCE(b.movement_version, -1) <> l.mov_cnt",
+    )
+    .fetch_one(pool)
+    .await?;
+    if drift_l2b > 0 {
+        bail!("INVARIANT VIOLATION: {drift_l2b} ledger rows drift from StockBalance (qty, value, or movement_version)");
     }
 
-    println!("VERIFY OK: balances match immutable StockMovement ledger, zero negative stock, FIFO batch bounds clean.");
+    let drift_b2l: i64 = sqlx::query_scalar(
+        "WITH ledger AS (
+            SELECT location_id, variant_id,
+                   SUM(CASE WHEN direction='in' THEN qty ELSE -qty END)::numeric(18,4) AS net_qty,
+                   SUM(CASE WHEN direction='in' THEN total_cost ELSE -total_cost END)::numeric(18,4) AS net_val,
+                   COUNT(*)::bigint AS mov_cnt
+            FROM mise_stock_movements GROUP BY location_id, variant_id
+         )
+         SELECT COUNT(*) FROM mise_stock_balances b
+         LEFT JOIN ledger l ON l.location_id = b.location_id AND l.variant_id = b.variant_id
+         WHERE b.on_hand_qty <> COALESCE(l.net_qty, 0)
+            OR b.total_value <> (CASE WHEN COALESCE(l.net_qty, 0) > 0 AND COALESCE(l.net_val, 0) > 0 THEN l.net_val ELSE 0 END)
+            OR b.movement_version <> COALESCE(l.mov_cnt, 0)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if drift_b2l > 0 {
+        bail!("INVARIANT VIOLATION: {drift_b2l} StockBalance rows drift from StockMovement ledger (extra balance, wrong value, or wrong version)");
+    }
+
+    // Active reservations must match reserved_qty bidirectionally.
+    let res_drift: i64 = sqlx::query_scalar(
+        "WITH active_res AS (
+            SELECT location_id, variant_id, SUM(qty)::numeric(18,4) AS res_qty
+            FROM mise_stock_reservations WHERE status = 'active'
+            GROUP BY location_id, variant_id
+         )
+         SELECT COUNT(*) FROM mise_stock_balances b
+         FULL OUTER JOIN active_res r ON r.location_id = b.location_id AND r.variant_id = b.variant_id
+         WHERE COALESCE(b.reserved_qty, 0) <> COALESCE(r.res_qty, 0)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if res_drift > 0 {
+        bail!("INVARIANT VIOLATION: {res_drift} reserved_qty mismatches against active StockReservations");
+    }
+
+    // FIFO batch remaining_qty and ROUND(remaining_qty * unit_cost, 4) layer value must match StockBalance.
+    // Rounding policy: per-layer ROUND(qty * unit_cost, 4) half-away-from-zero (PostgreSQL numeric round).
+    let batch_drift: i64 = sqlx::query_scalar(
+        "WITH batch_agg AS (
+            SELECT location_id, variant_id,
+                   SUM(remaining_qty)::numeric(18,4) AS rem_qty,
+                   SUM(ROUND(remaining_qty * unit_cost, 4))::numeric(18,4) AS rem_val
+            FROM mise_stock_batches WHERE remaining_qty > 0
+            GROUP BY location_id, variant_id
+         )
+         SELECT COUNT(*) FROM mise_stock_balances b
+         FULL OUTER JOIN batch_agg ba ON ba.location_id = b.location_id AND ba.variant_id = b.variant_id
+         WHERE COALESCE(b.on_hand_qty, 0) <> COALESCE(ba.rem_qty, 0)
+            OR COALESCE(b.total_value, 0) <> COALESCE(ba.rem_val, 0)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if batch_drift > 0 {
+        bail!("INVARIANT VIOLATION: {batch_drift} FIFO batch totals (qty or 4dp layer value) drift from StockBalance");
+    }
+
+    let transit_exc = find_transit_exceptions(pool).await?;
+    if !transit_exc.is_empty() {
+        bail!(
+            "INVARIANT VIOLATION: {} open in_transit transfer lines have missing or ambiguous batch linkage (run `mise-admin transit-exceptions`)",
+            transit_exc.len()
+        );
+    }
+
+    println!("VERIFY OK: bidirectional ledger/balance qty+value+version, reservations, FIFO batch layers (4dp policy), and open in_transit links are clean.");
+    Ok(())
+}
+
+async fn find_transit_exceptions(
+    pool: &PgPool,
+) -> anyhow::Result<Vec<(String, Uuid, String, Decimal, Decimal, String)>> {
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(Uuid, String, Option<Uuid>, Uuid, Uuid, String, Decimal)> = sqlx::query_as(
+        "SELECT t.id, t.number, t.transit_location_id, l.id, l.variant_id, v.sku, l.qty
+         FROM mise_stock_transfers t
+         JOIN mise_stock_transfer_lines l ON l.transfer_id = t.id
+         JOIN mise_product_variants v ON v.id = l.variant_id
+         WHERE t.status = 'in_transit'
+         ORDER BY t.number, l.id",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut exceptions = Vec::new();
+    for (trf_id, number, transit_loc_id, line_id, var_id, sku, expected_qty) in rows {
+        let Some(tl_id) = transit_loc_id else {
+            exceptions.push((
+                number,
+                line_id,
+                sku,
+                expected_qty,
+                ZERO,
+                "missing_transit_location".into(),
+            ));
+            continue;
+        };
+        let trf_id_str = trf_id.to_string();
+        let line_id_str = line_id.to_string();
+        let exact_qty: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(remaining_qty), 0)::numeric(18,4) FROM mise_stock_batches
+             WHERE location_id=$1 AND variant_id=$2 AND remaining_qty > 0
+               AND source_doc_type='stock_transfer' AND source_doc_id=$3 AND source_line_id=$4",
+        )
+        .bind(tl_id)
+        .bind(var_id)
+        .bind(&trf_id_str)
+        .bind(&line_id_str)
+        .fetch_one(pool)
+        .await?;
+        if exact_qty == expected_qty {
+            continue;
+        }
+        if exact_qty > ZERO {
+            exceptions.push((
+                number,
+                line_id,
+                sku,
+                expected_qty,
+                exact_qty,
+                "exact_line_qty_mismatch".into(),
+            ));
+            continue;
+        }
+        let same_var_lines: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM mise_stock_transfer_lines WHERE transfer_id=$1 AND variant_id=$2",
+        )
+        .bind(trf_id)
+        .bind(var_id)
+        .fetch_one(pool)
+        .await?;
+        let legacy_qty: Decimal = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(remaining_qty), 0)::numeric(18,4) FROM mise_stock_batches
+             WHERE location_id=$1 AND variant_id=$2 AND remaining_qty > 0
+               AND source_doc_type='stock_transfer' AND source_doc_id=$3 AND source_line_id=''",
+        )
+        .bind(tl_id)
+        .bind(var_id)
+        .bind(&trf_id_str)
+        .fetch_one(pool)
+        .await?;
+        if same_var_lines == 1 && legacy_qty == expected_qty {
+            continue;
+        }
+        let reason = if same_var_lines > 1 {
+            "ambiguous_legacy_multi_line_same_variant"
+        } else if legacy_qty > ZERO {
+            "legacy_qty_mismatch"
+        } else {
+            "missing_transit_batches"
+        };
+        exceptions.push((
+            number,
+            line_id,
+            sku,
+            expected_qty,
+            legacy_qty,
+            reason.into(),
+        ));
+    }
+    Ok(exceptions)
+}
+
+async fn transit_exceptions(pool: &PgPool) -> anyhow::Result<()> {
+    let exc = find_transit_exceptions(pool).await?;
+    if exc.is_empty() {
+        println!(
+            "TRANSIT_EXCEPTIONS OK: zero open ambiguous or missing in_transit transfer lines."
+        );
+        return Ok(());
+    }
+    for (num, line_id, sku, expected, matched, reason) in exc {
+        println!(
+            "{}",
+            json!({
+                "transfer": num,
+                "line_id": line_id,
+                "sku": sku,
+                "expected_qty": format!("{expected:.4}"),
+                "matched_qty": format!("{matched:.4}"),
+                "reason": reason,
+            })
+        );
+    }
     Ok(())
 }
 
@@ -3070,6 +3262,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::SeedDemo => seed_demo(&pool).await?,
         Cmd::SeedCatalog => seed_catalog(&pool).await?,
         Cmd::Verify => verify(&pool).await?,
+        Cmd::TransitExceptions => transit_exceptions(&pool).await?,
         Cmd::RebuildStock => {
             let mut tx = pool.begin().await?;
             let n = rebuild_stock_balances_for_company(&mut tx, None).await?;

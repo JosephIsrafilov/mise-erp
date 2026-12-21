@@ -40,3 +40,42 @@ pub fn parse_decimal_field(raw: &serde_json::Value, field: &str) -> Result<Decim
         _ => Err(format!("Expected decimal string or number for '{field}'.")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn q2_rounds_half_away_from_zero() {
+        assert_eq!(fmt2("9.9999".parse().unwrap()), "10.00");
+        assert_eq!(fmt2("2.3450".parse().unwrap()), "2.35");
+        assert_eq!(fmt2("-0.0050".parse().unwrap()), "-0.01");
+        assert_eq!(fmt2("-0.0001".parse().unwrap()), "0.00");
+        assert_eq!(fmt2("0.0000".parse().unwrap()), "0.00");
+        assert_eq!(fmt2("11995.8449".parse().unwrap()), "11995.84");
+        assert_eq!(fmt2("11995.8450".parse().unwrap()), "11995.85");
+    }
+
+    #[test]
+    fn q4_preserves_four_decimals_and_rounds_midpoint() {
+        assert_eq!(fmt4("10".parse().unwrap()), "10.0000");
+        assert_eq!(fmt4("1.23455".parse().unwrap()), "1.2346");
+        assert_eq!(fmt4("-1.23455".parse().unwrap()), "-1.2346");
+        assert_eq!(fmt4("1600.0000".parse().unwrap()), "1600.0000");
+    }
+
+    #[test]
+    fn parse_decimal_field_accepts_strings_and_numbers_rejects_bad() {
+        assert_eq!(
+            parse_decimal_field(&json!(" 12.3400 "), "qty").unwrap(),
+            "12.3400".parse::<Decimal>().unwrap()
+        );
+        assert_eq!(
+            parse_decimal_field(&json!(5), "qty").unwrap(),
+            "5".parse::<Decimal>().unwrap()
+        );
+        assert!(parse_decimal_field(&json!("abc"), "qty").is_err());
+        assert!(parse_decimal_field(&json!(null), "qty").is_err());
+    }
+}

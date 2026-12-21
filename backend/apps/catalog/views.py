@@ -671,3 +671,74 @@ class ProductTypesView(APIView):
 
     def get(self, request):
         return Response([{"code": code, "label": label} for code, label in ProductType.choices])
+
+
+class VariantSearchView(APIView):
+    """Paginated variant search for pickers (name, variant name, SKU, barcode) without N+1 requests."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        company_id = request.query_params.get("company_id", "").strip()
+        if company_id:
+            comp = _require_company_perm(request.user, company_id, "catalog.view", request=request)
+            comp_ids = [comp.id]
+        else:
+            comp_ids = [
+                c.id
+                for c in get_accessible_companies(request.user)
+                if user_has_permission(request.user, "catalog.view", organization_id=c.organization_id)
+            ]
+        qs = (
+            ProductVariant.objects.filter(
+                company_id__in=comp_ids,
+                is_archived=False,
+                is_active=True,
+                product__is_archived=False,
+            )
+            .select_related("product", "product__base_uom")
+            .order_by("product__name", "sku")
+        )
+        search = request.query_params.get("search", "").strip()
+        if search:
+            bc_sub = Barcode.objects.filter(
+                product_id=OuterRef("product_id"),
+                code__icontains=search,
+            ).filter(Q(variant_id=OuterRef("id")) | Q(variant_id__isnull=True))
+            qs = qs.filter(
+                Q(sku__icontains=search)
+                | Q(name__icontains=search)
+                | Q(product__name__icontains=search)
+                | Q(product__sku__icontains=search)
+                | Exists(bc_sub)
+            )
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(qs, request)
+        prod_ids = {v.product_id for v in page}
+        var_ids = {v.id for v in page}
+        barcodes = list(
+            Barcode.objects.filter(is_active=True, product_id__in=prod_ids)
+            .filter(Q(variant_id__in=var_ids) | Q(variant_id__isnull=True))
+            .order_by("-is_primary", "code")
+            .values_list("product_id", "variant_id", "code")
+        )
+        results = []
+        for v in page:
+            codes: list[str] = []
+            for pid, vid, code in barcodes:
+                if pid == v.product_id and (vid is None or vid == v.id) and code not in codes:
+                    codes.append(code)
+            results.append(
+                {
+                    "id": str(v.id),
+                    "product": str(v.product_id),
+                    "product_name": v.product.name,
+                    "product_sku": v.product.sku,
+                    "variant_name": v.name,
+                    "sku": v.sku,
+                    "barcodes": codes,
+                    "uom_symbol": v.product.base_uom.symbol,
+                    "track_inventory": v.product.track_inventory,
+                }
+            )
+        return paginator.get_paginated_response(results)
