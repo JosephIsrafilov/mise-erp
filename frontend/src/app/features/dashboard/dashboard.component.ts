@@ -1,4 +1,5 @@
-import { Component, OnDestroy, effect, inject, signal } from '@angular/core';
+import { Component, DestroyRef, effect, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import {
   LucideArrowLeftRight,
@@ -12,9 +13,10 @@ import {
   LucideWarehouse,
 } from '@lucide/angular';
 import { TranslatePipe } from '@ngx-translate/core';
-import { Subject, Subscription, catchError, of, switchMap } from 'rxjs';
+import { Subject, catchError, of, switchMap } from 'rxjs';
 
 import { ApiService } from '../../core/api.service';
+import { AuthService } from '../../core/auth.service';
 import {
   computeShortageRaw,
   formatDateTime,
@@ -716,8 +718,10 @@ import { TenantService } from '../../core/tenant.service';
     }
   `,
 })
-export class DashboardComponent implements OnDestroy {
+export class DashboardComponent {
   private readonly api = inject(ApiService);
+  private readonly auth = inject(AuthService);
+  private readonly destroyRef = inject(DestroyRef);
   readonly tenant = inject(TenantService);
   readonly i18n = inject(I18nService);
 
@@ -735,15 +739,17 @@ export class DashboardComponent implements OnDestroy {
   private pollTimer: ReturnType<typeof setInterval>;
 
   constructor() {
-    this.sub = this.trigger$
+    this.trigger$
       .pipe(
         switchMap(({ branchId, version, silent, period }) =>
           this.api.getDashboardSummary(branchId, period).pipe(
             catchError(() => of({ __err: true as const, branchId, version, silent }))
           )
-        )
+        ),
+        takeUntilDestroyed(this.destroyRef)
       )
       .subscribe((res) => {
+        if (res.sessionVer !== this.auth.sessionVersion()) return;
         const activeId = this.tenant.activeBranch()?.id;
         if ('__err' in res) {
           if (res.branchId !== activeId) return;
@@ -756,7 +762,7 @@ export class DashboardComponent implements OnDestroy {
           this.loading.set(false);
           return;
         }
-        if (res.branch.id !== activeId) return;
+        if (res.data.branch.id !== activeId) return;
         this.errorMsg.set('');
         this.isStale.set(false);
         this.summary.set(res);
@@ -785,7 +791,7 @@ export class DashboardComponent implements OnDestroy {
       this.trigger$.next({ branchId: branch.id, version, silent: false, period: p });
 
       if (this.tenant.hasPermission('audit.view')) {
-        this.loadAuditForBranch(branch.id);
+        this.loadAuditForBranch(branch.id, sessionVer);
       } else {
         this.auditLogs.set([]);
         this.auditState.set('ready');
@@ -805,11 +811,11 @@ export class DashboardComponent implements OnDestroy {
   reloadAudit(): void {
     const branch = this.tenant.activeBranch();
     if (branch && this.tenant.hasPermission('audit.view')) {
-      this.loadAuditForBranch(branch.id);
+      this.loadAuditForBranch(branch.id, this.auth.sessionVersion());
     }
   }
 
-  private loadAuditForBranch(expectedBranchId: string): void {
+  private loadAuditForBranch(expectedBranchId: string, expectedSessionVer: number): void {
     this.auditState.set('loading');
     this.api.getAuditLogs(expectedBranchId, 6).subscribe({
       next: (logs) => {

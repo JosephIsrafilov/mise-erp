@@ -167,6 +167,16 @@ def main() -> int:
         assert "Закуп" not in headers and "Cost" not in headers, f"Cost column leaked to cashier: {headers}"
         page.screenshot(path=str(shot_dir / "12_catalog_cashier.png"), full_page=True)
 
+        # 10. Rapid user switch back (cashier -> owner) — verify tenant context & finance metrics restore cleanly
+        page.get_by_test_id("logout-btn").click()
+        page.get_by_test_id("login-email").wait_for(state="visible", timeout=10000)
+        page.get_by_test_id("login-email").fill("owner@mise.az")
+        page.get_by_test_id("login-password").fill(owner_pw)
+        page.get_by_test_id("login-submit").click()
+        page.get_by_test_id("dash-products-count").wait_for(state="visible", timeout=15000)
+        page.get_by_test_id("dash-inventory-value").wait_for(state="visible", timeout=10000)
+        assert page.get_by_test_id("nav-purch-suppliers").count() > 0, "Owner must regain purchasing nav after rapid switch"
+
         browser.close()
 
     if console_errors or page_errors or server_errors:

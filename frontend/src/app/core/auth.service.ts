@@ -1,4 +1,4 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { Observable, tap } from 'rxjs';
@@ -33,6 +33,8 @@ export class AuthService {
   readonly refreshToken = signal<string | null>(localStorage.getItem(REFRESH_KEY));
   readonly currentUser = signal<UserProfile | null>(this.readStoredUser());
   readonly isAuthenticated = computed(() => Boolean(this.accessToken()));
+  /** Monotonic counter bumped on every login/clearSession to invalidate stale in-flight auth/tenant requests. */
+  readonly sessionVersion = signal(0);
 
   private readStoredUser(): UserProfile | null {
     const raw = localStorage.getItem(USER_KEY);
@@ -47,6 +49,10 @@ export class AuthService {
   login(email: string, password: string): Observable<LoginResponse> {
     return this.http.post<LoginResponse>('/api/v1/auth/login/', { email, password }).pipe(
       tap((res) => {
+        // Always reset tenant scope before activating a new user session so stale
+        // company/branch IDs or late context responses from a previous user cannot leak.
+        this.tenant.reset();
+        this.sessionVersion.update((v) => v + 1);
         this.accessToken.set(res.access);
         this.refreshToken.set(res.refresh);
         this.currentUser.set(res.user);
@@ -62,8 +68,10 @@ export class AuthService {
 
   refresh(): Observable<{ access: string; refresh?: string }> {
     const rt = this.refreshToken();
+    const ver = this.sessionVersion();
     return this.http.post<{ access: string; refresh?: string }>('/api/v1/auth/refresh/', { refresh: rt }).pipe(
       tap((res) => {
+        if (this.sessionVersion() !== ver) return;
         this.accessToken.set(res.access);
         localStorage.setItem(ACCESS_KEY, res.access);
         if (res.refresh) {
@@ -75,8 +83,10 @@ export class AuthService {
   }
 
   fetchMe(): Observable<MeResponse> {
+    const ver = this.sessionVersion();
     return this.http.get<MeResponse>('/api/v1/auth/me/').pipe(
       tap((res) => {
+        if (this.sessionVersion() !== ver) return;
         this.currentUser.set(res.user);
         localStorage.setItem(USER_KEY, JSON.stringify(res.user));
       })
@@ -84,8 +94,10 @@ export class AuthService {
   }
 
   updateProfile(payload: { full_name?: string; preferred_language?: LangCode }): Observable<MeResponse> {
+    const ver = this.sessionVersion();
     return this.http.patch<MeResponse>('/api/v1/auth/me/', payload).pipe(
       tap((res) => {
+        if (this.sessionVersion() !== ver) return;
         this.currentUser.set(res.user);
         localStorage.setItem(USER_KEY, JSON.stringify(res.user));
         if (res.user.preferred_language) {
@@ -104,14 +116,19 @@ export class AuthService {
 
   logout(): void {
     const rt = this.refreshToken();
-    if (rt && this.accessToken()) {
-      this.http.post('/api/v1/auth/logout/', { refresh: rt }).subscribe({ error: () => undefined });
-    }
+    const at = this.accessToken();
     this.clearSession();
+    if (rt && at) {
+      const headers = new HttpHeaders({ Authorization: `Bearer ${at}` });
+      this.http
+        .post('/api/v1/auth/logout/', { refresh: rt }, { headers })
+        .subscribe({ error: () => undefined });
+    }
     void this.router.navigate(['/login']);
   }
 
   clearSession(): void {
+    this.sessionVersion.update((v) => v + 1);
     this.accessToken.set(null);
     this.refreshToken.set(null);
     this.currentUser.set(null);

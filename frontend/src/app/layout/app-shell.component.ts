@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   HostListener,
   OnInit,
@@ -7,6 +8,7 @@ import {
   inject,
   signal,
 } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import {
   LucideArrowLeftRight,
@@ -1043,6 +1045,7 @@ export class AppShellComponent implements OnInit {
   readonly tenant = inject(TenantService);
   readonly i18n = inject(I18nService);
   private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
   readonly langs: LangCode[] = ['az', 'ru', 'en'];
 
   readonly collapsed = signal(this.initialCollapsed());
@@ -1058,10 +1061,28 @@ export class AppShellComponent implements OnInit {
   }
 
   ngOnInit(): void {
-    this.auth.fetchMe().subscribe({ error: () => this.auth.logout() });
-    this.tenant.loadContext().subscribe({ error: () => this.auth.logout() });
+    const sessionVer = this.auth.sessionVersion();
+    this.auth
+      .fetchMe()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        error: () => {
+          if (this.auth.sessionVersion() === sessionVer) this.auth.logout();
+        },
+      });
+    this.tenant
+      .loadContext()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        error: () => {
+          if (this.auth.sessionVersion() === sessionVer) this.auth.logout();
+        },
+      });
     this.router.events
-      .pipe(filter((e): e is NavigationEnd => e instanceof NavigationEnd))
+      .pipe(
+        filter((e): e is NavigationEnd => e instanceof NavigationEnd),
+        takeUntilDestroyed(this.destroyRef)
+      )
       .subscribe(() => {
         if (this.mobileMenuOpen()) this.closeMobileMenu(false);
         this.scopePopoverOpen.set(false);
