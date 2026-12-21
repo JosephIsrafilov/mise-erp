@@ -10,8 +10,8 @@ use mise_core::decimal::{q4, ZERO};
 use mise_core::password::{hash_password_django_pbkdf2, verify_password_django};
 use mise_core::AppConfig;
 use mise_modules::inventory::{
-    ensure_warehouse_locations_tx, get_default_location_tx, load_location_ctx_tx,
-    rebuild_stock_balances_for_company, receive_stock_tx,
+    ensure_warehouse_locations_tx, get_default_location_tx, issue_stock_fifo_tx,
+    load_location_ctx_tx, rebuild_stock_balances_for_company, receive_stock_tx,
 };
 use mise_modules::profiles::find_template;
 use rust_decimal::Decimal;
@@ -2642,6 +2642,100 @@ async fn seed_catalog(pool: &PgPool) -> anyhow::Result<()> {
         ],
     )
     .await?;
+
+    // Sample transfer parity with Django seed_mise_catalog (TRF-RET-001).
+    let exists_trf: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM mise_stock_transfers WHERE company_id=$1 AND number=$2")
+            .bind(c_ret)
+            .bind("TRF-RET-001")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists_trf.is_none() {
+        let src_loc_id = get_default_location_tx(&mut tx, wh_ret_1, "main").await?;
+        let dst_loc_id = get_default_location_tx(&mut tx, wh_ret_2, "main").await?;
+        let src_loc = load_location_ctx_tx(&mut tx, src_loc_id).await?;
+        let dst_loc = load_location_ctx_tx(&mut tx, dst_loc_id).await?;
+        let trf_id = Uuid::new_v4();
+        let now = Utc::now();
+        let trf_num = "TRF-RET-001";
+        sqlx::query(
+            "INSERT INTO mise_stock_transfers (id, created_at, updated_at, organization_id, company_id, number, source_warehouse_id, source_location_id, dest_warehouse_id, dest_location_id, transit_location_id, use_in_transit, status, idempotency_key, notes, dispatched_at, received_at, created_by_id, posted_by_id) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,NULL,false,'posted','seed:TRF-RET-001','Пополнение резервного склада Баку',$2,$2,$10,$10)",
+        )
+        .bind(trf_id)
+        .bind(now)
+        .bind(o_mise)
+        .bind(c_ret)
+        .bind(trf_num)
+        .bind(wh_ret_1)
+        .bind(src_loc_id)
+        .bind(wh_ret_2)
+        .bind(dst_loc_id)
+        .bind(owner_id)
+        .execute(&mut *tx)
+        .await?;
+
+        for (pid, vid, sku, qty_s) in [
+            (p_tsh, v_ts_m, "APP-TSH-001-M", "4"),
+            (p_hp, v_hp_blk, "ELC-HDP-001-BLK", "3"),
+        ] {
+            let line_id = Uuid::new_v4();
+            let qty_d = q4(qty_s.parse()?);
+            let (_, uc, tc, slices) = issue_stock_fifo_tx(
+                &mut tx,
+                &src_loc,
+                pid,
+                vid,
+                sku,
+                qty_d,
+                "transfer_out",
+                "stock_transfer",
+                &trf_id.to_string(),
+                trf_num,
+                &format!("trf:{trf_id}:{line_id}:out"),
+                false,
+                true,
+                Some(now),
+                &format!("Seed {trf_num} out"),
+                owner_id,
+            )
+            .await?;
+            for (idx, s) in slices.iter().enumerate() {
+                receive_stock_tx(
+                    &mut tx,
+                    &dst_loc,
+                    pid,
+                    vid,
+                    s.qty,
+                    s.unit_cost,
+                    "transfer_in",
+                    &s.batch_number,
+                    s.expiry_date,
+                    Some(s.received_at),
+                    s.supplier_id,
+                    "stock_transfer",
+                    &trf_id.to_string(),
+                    trf_num,
+                    &format!("trf:{trf_id}:{line_id}:in:{idx}"),
+                    &format!("Seed {trf_num} in"),
+                    owner_id,
+                )
+                .await?;
+            }
+            sqlx::query(
+                "INSERT INTO mise_stock_transfer_lines (id, created_at, updated_at, transfer_id, product_id, variant_id, qty, unit_cost, total_cost) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8)",
+            )
+            .bind(line_id)
+            .bind(now)
+            .bind(trf_id)
+            .bind(pid)
+            .bind(vid)
+            .bind(qty_d)
+            .bind(uc)
+            .bind(tc)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
 
     // Hospitality, Service & Caspian Motors tenants
     let uh_pcs = ensure_uom(
