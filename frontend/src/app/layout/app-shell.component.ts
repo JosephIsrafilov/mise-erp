@@ -24,8 +24,10 @@ import {
   LucidePackageCheck,
   LucidePanelLeftClose,
   LucidePanelLeftOpen,
+  LucideReceipt,
   LucideRuler,
   LucideSettings,
+  LucideShoppingBag,
   LucideSlidersHorizontal,
   LucideSparkles,
   LucideTag,
@@ -76,6 +78,8 @@ import { TenantService } from '../core/tenant.service';
     LucideChevronDown,
     LucidePanelLeftClose,
     LucidePanelLeftOpen,
+    LucideShoppingBag,
+    LucideReceipt,
   ],
   template: `
     <div
@@ -150,6 +154,24 @@ import { TenantService } from '../core/tenant.service';
               <span class="nav-label">{{ 'NAV.DASHBOARD' | translate }}</span>
             </a>
           </div>
+
+          @if (tenant.hasPermission('pos.sell')) {
+            <div class="nav-group">
+              <div class="nav-group-label">{{ 'NAV.GROUP_POS' | translate }}</div>
+              <a routerLink="/pos" [routerLinkActiveOptions]="{ exact: true }" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_REGISTER' | translate" [attr.aria-label]="'NAV.POS_REGISTER' | translate" data-testid="nav-pos-register">
+                <svg lucideShoppingBag [size]="18"></svg>
+                <span class="nav-label">{{ 'NAV.POS_REGISTER' | translate }}</span>
+              </a>
+              <a routerLink="/pos/receipts" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_RECEIPTS' | translate" [attr.aria-label]="'NAV.POS_RECEIPTS' | translate" data-testid="nav-pos-receipts">
+                <svg lucideReceipt [size]="18"></svg>
+                <span class="nav-label">{{ 'NAV.POS_RECEIPTS' | translate }}</span>
+              </a>
+              <a routerLink="/pos/shifts" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_SHIFTS' | translate" [attr.aria-label]="'NAV.POS_SHIFTS' | translate" data-testid="nav-pos-shifts">
+                <svg lucideHistory [size]="18"></svg>
+                <span class="nav-label">{{ 'NAV.POS_SHIFTS' | translate }}</span>
+              </a>
+            </div>
+          }
 
           @if (tenant.hasPermission('catalog.view')) {
             <div class="nav-group">

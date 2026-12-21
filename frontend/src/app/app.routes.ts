@@ -9,6 +9,9 @@ import { InventoryBalancesComponent } from './features/inventory/inventory-balan
 import { InventoryOpsComponent } from './features/inventory/inventory-ops.component';
 import { LoginComponent } from './features/login/login.component';
 import { OrganizationComponent } from './features/organization/organization.component';
+import { PosReceiptsComponent } from './features/pos/pos-receipts.component';
+import { PosRegisterComponent } from './features/pos/pos-register.component';
+import { PosShiftsComponent } from './features/pos/pos-shifts.component';
 import { PurchasingComponent } from './features/purchasing/purchasing.component';
 import { UserSettingsComponent } from './features/user-settings/user-settings.component';
 import { AppShellComponent } from './layout/app-shell.component';
@@ -22,6 +25,10 @@ export const routes: Routes = [
     children: [
       { path: '', pathMatch: 'full', redirectTo: 'dashboard' },
       { path: 'dashboard', component: DashboardComponent },
+      // POS (Sprint 04 — Retail / Services / Hybrid)
+      { path: 'pos', component: PosRegisterComponent },
+      { path: 'pos/receipts', component: PosReceiptsComponent },
+      { path: 'pos/shifts', component: PosShiftsComponent },
       // Catalog
       { path: 'catalog/products', component: CatalogProductsComponent },
       { path: 'catalog/categories', component: CatalogRefsComponent, data: { tab: 'categories' } },

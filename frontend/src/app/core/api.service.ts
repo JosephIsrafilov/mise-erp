@@ -16,8 +16,8 @@ import {
 export class ApiService {
   private readonly http = inject(HttpClient);
 
-  getDashboardSummary(branchId: string): Observable<DashboardSummary> {
-    const params = new HttpParams().set('branch_id', branchId);
+  getDashboardSummary(branchId: string, period = 'today'): Observable<DashboardSummary> {
+    const params = new HttpParams().set('branch_id', branchId).set('period', period);
     return this.http.get<DashboardSummary>('/api/v1/dashboard/summary/', { params });
   }
 

@@ -107,15 +107,28 @@ export interface TenantContextResponse {
   memberships: MembershipSummary[];
 }
 
+import { PosAnalyticsSummary } from './pos.models';
+
 export interface FinancialMetrics {
   currency: string;
+  timezone?: string;
+  period?: string;
+  updated_at?: string;
   is_synthetic_demo_data: boolean;
   sales_data_available: boolean;
   inventory_value: string;
+  sales_count?: number;
+  gross_sales?: string;
+  refunds_count?: number;
+  refunds_total?: string;
   net_sales: string | null;
   cost_basis: string | null;
   gross_profit: string | null;
   gross_margin_percent: string | null;
+  net_profit?: null;
+  open_shifts_count?: number;
+  pending_refunds_count?: number;
+  cash_discrepancies_total?: string;
 }
 
 export interface LowStockSummaryItem {
@@ -171,6 +184,7 @@ export interface DashboardSummary {
   permissions: string[];
   financial_access_granted: boolean;
   financial_metrics?: FinancialMetrics;
+  pos_summary?: PosAnalyticsSummary;
   odoo_dependency: boolean;
 }
 

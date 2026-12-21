@@ -6,6 +6,7 @@ import {
   LucideHistory,
   LucidePackage,
   LucidePackageCheck,
+  LucideShoppingBag,
   LucideSlidersHorizontal,
   LucideTriangleAlert,
   LucideWarehouse,
@@ -39,6 +40,7 @@ import { TenantService } from '../../core/tenant.service';
     LucideClock,
     LucideSlidersHorizontal,
     LucideArrowLeftRight,
+    LucideShoppingBag,
     LucideWarehouse,
   ],
   template: `
@@ -48,16 +50,42 @@ import { TenantService } from '../../core/tenant.service';
           <h1 data-testid="dashboard-title">{{ 'DASHBOARD.TITLE' | translate }}</h1>
           <p class="dash-meta">
             <span>{{ tenant.activeBranch()?.name || '' }}</span>
+            @if (summary()?.pos_summary?.timezone; as tz) {
+              <span class="meta-dot">·</span>
+              <span>{{ 'DASHBOARD.TZ_LABEL' | translate: { tz } }}</span>
+            }
             @if (updatedAt(); as ts) {
               <span class="meta-dot">·</span>
-              <span class="tabular">{{ 'DASHBOARD.UPDATED_AT' | translate: { time: timeLabel(ts) } }}</span>
+              <span class="tabular" data-testid="dash-updated-at">{{ 'DASHBOARD.UPDATED_AT' | translate: { time: timeLabel(ts) } }}</span>
             }
+            <span class="live-chip" [class.stale]="isStale()" data-testid="dash-live-badge">
+              {{ (isStale() ? 'DASHBOARD.STALE_BADGE' : 'DASHBOARD.LIVE_BADGE') | translate }}
+            </span>
           </p>
         </div>
 
         <div class="erp-actions">
+          @if (tenant.hasPermission('finance.view_reports')) {
+            <select
+              class="erp-select-sm"
+              [value]="period()"
+              (change)="onPeriodChange($event)"
+              data-testid="dash-period-select"
+            >
+              <option value="today">{{ 'DASHBOARD.PERIOD_TODAY' | translate }}</option>
+              <option value="week">{{ 'DASHBOARD.PERIOD_WEEK' | translate }}</option>
+              <option value="month">{{ 'DASHBOARD.PERIOD_MONTH' | translate }}</option>
+              <option value="all">{{ 'DASHBOARD.PERIOD_ALL' | translate }}</option>
+            </select>
+          }
+          @if (tenant.hasPermission('pos.sell')) {
+            <a routerLink="/pos" class="mise-btn mise-btn-primary erp-btn-sm" data-testid="dash-open-pos-btn">
+              <svg lucideShoppingBag [size]="15"></svg>
+              {{ 'DASHBOARD.OPEN_POS_BTN' | translate }}
+            </a>
+          }
           @if (tenant.hasPermission('inventory.manage')) {
-            <a routerLink="/inventory/transfers" class="mise-btn mise-btn-primary erp-btn-sm">
+            <a routerLink="/inventory/transfers" class="mise-btn mise-btn-secondary erp-btn-sm">
               <svg lucideArrowLeftRight [size]="15"></svg>
               {{ 'DASHBOARD.NEW_TRANSFER' | translate }}
             </a>
@@ -141,31 +169,42 @@ import { TenantService } from '../../core/tenant.service';
           </div>
         </section>
 
-        <!-- Real sales metrics shown ONLY when sales_data_available is true -->
+        <!-- Real POS sales metrics shown for Owner/Manager/Accountant (no fake figures, profit != net profit) -->
         @if (s.financial_access_granted && s.financial_metrics?.sales_data_available && s.financial_metrics; as fm) {
+          @if (needsManagerAttention(fm)) {
+            <div class="mise-alert mise-alert-warning" data-testid="dash-discrepancy-alert">
+              <svg lucideTriangleAlert [size]="16"></svg>
+              <span>{{ 'DASHBOARD.DISCREPANCY_ALERT' | translate: { pending: fm.pending_refunds_count ?? 0, diff: money(fm.cash_discrepancies_total) } }}</span>
+              <a routerLink="/pos/shifts" class="panel-link">{{ 'POS.SHIFTS_TITLE' | translate }} →</a>
+            </div>
+          }
           <section class="erp-panel" data-testid="sales-metrics-panel">
             <div class="panel-head">
               <h2>{{ 'DASHBOARD.SALES_TITLE' | translate }}</h2>
+              <a routerLink="/pos/receipts" class="panel-link" data-testid="dash-sales-drilldown">{{ 'NAV.POS_RECEIPTS' | translate }} →</a>
             </div>
             <div class="sales-strip">
-              <div class="sales-cell">
+              <a routerLink="/pos/receipts" class="sales-cell sales-link">
                 <span class="kpi-label">{{ 'DASHBOARD.SALES_NET' | translate }}</span>
-                <span class="kpi-val tabular">{{ money(fm.net_sales) }}</span>
-              </div>
-              <div class="sales-cell">
-                <span class="kpi-label">{{ 'DASHBOARD.SALES_COST' | translate }}</span>
-                <span class="kpi-val tabular">{{ money(fm.cost_basis) }}</span>
-              </div>
+                <span class="kpi-val tabular" data-testid="dash-net-sales">{{ money(fm.net_sales) }}</span>
+              </a>
+              <a routerLink="/pos/receipts" class="sales-cell sales-link">
+                <span class="kpi-label">{{ 'DASHBOARD.SALES_COUNT' | translate }}</span>
+                <span class="kpi-val tabular" data-testid="dash-sales-count">{{ fm.sales_count ?? 0 }}</span>
+              </a>
+              <a routerLink="/pos/receipts" class="sales-cell sales-link">
+                <span class="kpi-label">{{ 'DASHBOARD.SALES_REFUNDS' | translate }}</span>
+                <span class="kpi-val tabular" data-testid="dash-refunds-total">{{ money(fm.refunds_total) }}</span>
+              </a>
               <div class="sales-cell">
                 <span class="kpi-label">{{ 'DASHBOARD.SALES_PROFIT' | translate }}</span>
-                <span class="kpi-val tabular">{{ money(fm.gross_profit) }}</span>
+                <span class="kpi-val tabular accent" data-testid="dash-gross-profit">{{ money(fm.gross_profit) }}</span>
+                <span class="kpi-sub">{{ 'DASHBOARD.SALES_PROFIT_NOTE' | translate }}</span>
               </div>
-              @if (fm.gross_margin_percent !== null) {
-                <div class="sales-cell">
-                  <span class="kpi-label">{{ 'DASHBOARD.SALES_MARGIN' | translate }}</span>
-                  <span class="kpi-val tabular">{{ fm.gross_margin_percent }}%</span>
-                </div>
-              }
+              <a routerLink="/pos/shifts" class="sales-cell sales-link">
+                <span class="kpi-label">{{ 'DASHBOARD.OPEN_SHIFTS' | translate }}</span>
+                <span class="kpi-val tabular" data-testid="dash-open-shifts">{{ fm.open_shifts_count ?? 0 }}</span>
+              </a>
             </div>
           </section>
         }
@@ -469,6 +508,29 @@ import { TenantService } from '../../core/tenant.service';
       color: var(--text-muted);
     }
 
+    .live-chip {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-primary-soft);
+      color: #095848;
+    }
+
+    .live-chip.stale {
+      background: #fef2f2;
+      color: #b91c1c;
+    }
+
+    .sales-link {
+      text-decoration: none;
+      color: inherit;
+    }
+
+    .sales-link:hover {
+      background: var(--bg-canvas);
+    }
+
     .kpi-strip {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -665,16 +727,19 @@ export class DashboardComponent implements OnDestroy {
   readonly auditLogs = signal<AuditLogItem[]>([]);
   readonly auditState = signal<'loading' | 'ready' | 'error'>('loading');
   readonly updatedAt = signal<Date | null>(null);
+  readonly period = signal<'today' | 'week' | 'month' | 'all'>('today');
+  readonly isStale = signal(false);
 
-  private readonly trigger$ = new Subject<{ branchId: string; version: number }>();
+  private readonly trigger$ = new Subject<{ branchId: string; version: number; silent: boolean; period: string }>();
   private readonly sub: Subscription;
+  private pollTimer: ReturnType<typeof setInterval>;
 
   constructor() {
     this.sub = this.trigger$
       .pipe(
-        switchMap(({ branchId, version }) =>
-          this.api.getDashboardSummary(branchId).pipe(
-            catchError(() => of({ __err: true as const, branchId, version }))
+        switchMap(({ branchId, version, silent, period }) =>
+          this.api.getDashboardSummary(branchId, period).pipe(
+            catchError(() => of({ __err: true as const, branchId, version, silent }))
           )
         )
       )
@@ -682,6 +747,10 @@ export class DashboardComponent implements OnDestroy {
         const activeId = this.tenant.activeBranch()?.id;
         if ('__err' in res) {
           if (res.branchId !== activeId) return;
+          if (res.silent && this.summary()) {
+            this.isStale.set(true);
+            return;
+          }
           this.summary.set(null);
           this.errorMsg.set(this.i18n.currentLang() === 'az' ? 'Filial xülasəsi yüklənmədi.' : this.i18n.currentLang() === 'en' ? 'Could not load branch summary.' : 'Не удалось загрузить сводку филиала.');
           this.loading.set(false);
@@ -689,22 +758,31 @@ export class DashboardComponent implements OnDestroy {
         }
         if (res.branch.id !== activeId) return;
         this.errorMsg.set('');
+        this.isStale.set(false);
         this.summary.set(res);
         this.updatedAt.set(new Date());
         this.loading.set(false);
       });
 
+    this.pollTimer = setInterval(() => {
+      const branch = this.tenant.activeBranch();
+      if (!branch || this.loading()) return;
+      this.trigger$.next({ branchId: branch.id, version: this.tenant.scopeVersion(), silent: true, period: this.period() });
+    }, 5000);
+
     effect(() => {
       const branch = this.tenant.activeBranch();
       const version = this.tenant.scopeVersion();
+      const p = this.period();
       if (!branch) return;
       // Clear stale branch data immediately before loading the newly selected branch.
       this.summary.set(null);
       this.auditLogs.set([]);
       this.updatedAt.set(null);
       this.errorMsg.set('');
+      this.isStale.set(false);
       this.loading.set(true);
-      this.trigger$.next({ branchId: branch.id, version });
+      this.trigger$.next({ branchId: branch.id, version, silent: false, period: p });
 
       if (this.tenant.hasPermission('audit.view')) {
         this.loadAuditForBranch(branch.id);
@@ -713,6 +791,15 @@ export class DashboardComponent implements OnDestroy {
         this.auditState.set('ready');
       }
     });
+  }
+
+  onPeriodChange(ev: Event): void {
+    const val = (ev.target as HTMLSelectElement).value as 'today' | 'week' | 'month' | 'all';
+    this.period.set(val);
+  }
+
+  needsManagerAttention(fm: { pending_refunds_count?: number; cash_discrepancies_total?: string }): boolean {
+    return (fm.pending_refunds_count ?? 0) > 0 || Number(fm.cash_discrepancies_total ?? '0') !== 0;
   }
 
   reloadAudit(): void {
@@ -741,6 +828,7 @@ export class DashboardComponent implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    clearInterval(this.pollTimer);
     this.sub.unsubscribe();
   }
 
@@ -749,7 +837,7 @@ export class DashboardComponent implements OnDestroy {
     if (!branch) return;
     this.errorMsg.set('');
     this.loading.set(true);
-    this.trigger$.next({ branchId: branch.id, version: this.tenant.scopeVersion() });
+    this.trigger$.next({ branchId: branch.id, version: this.tenant.scopeVersion(), silent: false, period: this.period() });
   }
 
   money(v: string | null | undefined): string {
