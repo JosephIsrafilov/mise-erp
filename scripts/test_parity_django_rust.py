@@ -423,11 +423,11 @@ def run_suite(django_url: str, rust_url: str, *, allow_mutations: bool) -> None:
             var_id = prod["variants"][0]["id"]
             bc_code = f"2999{tag}1"
             sc_bad_bc, _ = http_req(base, "POST", f"/api/v1/catalog/products/{prod['id']}/barcodes/", token=tok, body={
-                "variant": var_id, "code": f"{bc_code}X", "barcode_type": "custom", "is_primary": False,
+                "company": comp_id, "variant": var_id, "code": f"{bc_code}X", "barcode_type": "custom", "is_primary": False,
             })
             assert sc_bad_bc == 400, (label, "invalid barcode_type must return 400", sc_bad_bc)
             sc, bc_body = http_req(base, "POST", f"/api/v1/catalog/products/{prod['id']}/barcodes/", token=tok, body={
-                "variant": var_id, "code": bc_code, "barcode_type": "internal", "is_primary": True,
+                "company": comp_id, "variant": var_id, "code": bc_code, "barcode_type": "internal", "is_primary": True,
             })
             assert sc == 201, (label, sc, bc_body)
 
@@ -555,8 +555,9 @@ def run_suite(django_url: str, rust_url: str, *, allow_mutations: bool) -> None:
             assert sc == 201, (label, sc, po)
             pol_id = po["lines"][0]["id"]
             sc, g1 = http_req(base, "POST", "/api/v1/purchasing/goods-receipts/", token=tok, body={
+                "number": f"GRN1-{tag}",
                 "warehouse": wh_1, "supplier": sup_id, "purchase_order": po["id"],
-                "lines": [{"purchase_order_line": pol_id, "variant": var_id, "qty": "4", "unit_cost": "110.00"}],
+                "lines": [{"purchase_order_line": pol_id, "variant": var_id, "qty": "4", "unit_cost": "110.00", "batch_number": f"LOT-G1-{tag}"}],
             })
             assert sc == 201, (label, sc, g1)
             sc, g1p = http_req(base, "POST", f"/api/v1/purchasing/goods-receipts/{g1['id']}/post/", token=tok, body={"idempotency_key": f"grn1-{tag}"})
@@ -570,9 +571,10 @@ def run_suite(django_url: str, rust_url: str, *, allow_mutations: bool) -> None:
             })
             assert sc == 400, (label, sc, g_over)
             sc, g2 = http_req(base, "POST", "/api/v1/purchasing/goods-receipts/", token=tok, body={
+                "number": f"GRN2-{tag}",
                 "warehouse": wh_1, "supplier": sup_id, "purchase_order": po["id"], "post_immediately": True,
                 "idempotency_key": f"grn2-{tag}",
-                "lines": [{"purchase_order_line": pol_id, "variant": var_id, "qty": "6", "unit_cost": "110.00"}],
+                "lines": [{"purchase_order_line": pol_id, "variant": var_id, "qty": "6", "unit_cost": "110.00", "batch_number": f"LOT-G2-{tag}"}],
             })
             assert sc == 201 and g2["status"] == "posted", (label, sc, g2)
             sc_xd, _ = http_req(base, "POST", f"/api/v1/purchasing/goods-receipts/{g1['id']}/post/", token=tok, body={"idempotency_key": f"grn2-{tag}"})
