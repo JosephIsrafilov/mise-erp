@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod audit;
 pub mod catalog;
 pub mod inventory;
+pub mod pos;
 pub mod profiles;
 pub mod purchasing;
 pub mod rbac;

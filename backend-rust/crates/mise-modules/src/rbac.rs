@@ -167,6 +167,7 @@ async fn real_branch_inventory_value(state: &AppState, branch_id: Uuid) -> AppRe
 #[derive(Debug, Deserialize)]
 pub struct BranchFilter {
     pub branch_id: Option<String>,
+    pub period: Option<String>,
 }
 
 pub async fn dashboard_summary(
@@ -391,6 +392,23 @@ pub async fn dashboard_summary(
         }
     }
 
+    let pos_period = q.period.as_deref().unwrap_or("today");
+    let can_view_pos_reports = perms.contains("finance.view_reports");
+    let pos_summary = if can_view_pos_reports {
+        let include_profit = financial_access;
+        Some(
+            crate::pos::fetch_branch_pos_analytics(
+                &state.pool,
+                branch_id,
+                pos_period,
+                include_profit,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
     let mut sorted_perms: Vec<String> = perms.into_iter().collect();
     sorted_perms.sort();
 
@@ -413,20 +431,41 @@ pub async fn dashboard_summary(
         "odoo_dependency": false,
     });
 
+    if let Some(ref ps) = pos_summary {
+        payload["pos_summary"] = ps.clone();
+    }
+
     if can_view_cost {
         let inv_val = real_branch_inventory_value(&state, branch_id).await?;
         payload["inventory_value"] = json!(fmt2(inv_val));
         if financial_access {
-            payload["financial_metrics"] = json!({
-                "currency": comp_cur,
-                "is_synthetic_demo_data": false,
-                "sales_data_available": false,
-                "inventory_value": fmt2(inv_val),
-                "net_sales": null,
-                "cost_basis": null,
-                "gross_profit": null,
-                "gross_margin_percent": null,
-            });
+            if let Some(ref ps) = pos_summary {
+                let mut fm = json!({
+                    "currency": comp_cur,
+                    "timezone": ps["timezone"],
+                    "period": ps["period"],
+                    "updated_at": ps["updated_at"],
+                    "is_synthetic_demo_data": false,
+                    "sales_data_available": true,
+                    "inventory_value": fmt2(inv_val),
+                    "sales_count": ps["sales_count"],
+                    "gross_sales": ps["gross_sales"],
+                    "refunds_count": ps["refunds_count"],
+                    "refunds_total": ps["refunds_total"],
+                    "net_sales": ps["net_sales"],
+                    "cost_basis": ps["cost_basis"],
+                    "gross_profit": ps["gross_profit"],
+                    "gross_margin_percent": ps["gross_margin_percent"],
+                    "net_profit": null,
+                    "open_shifts_count": ps["open_shifts_count"],
+                    "cash_discrepancies_total": ps["cash_discrepancies_total"],
+                    "pending_refunds_count": ps["pending_refunds_count"],
+                });
+                if let Some(shifts) = ps.get("shifts") {
+                    fm["shifts"] = shifts.clone();
+                }
+                payload["financial_metrics"] = fm;
+            }
         }
     }
     Ok(Json(payload))
@@ -475,17 +514,29 @@ pub async fn finance_metrics(
         "SELECT b.name, c.currency FROM mise_branches b JOIN mise_companies c ON c.id = b.company_id WHERE b.id = $1",
     ).bind(branch_id).fetch_one(&state.pool).await?;
     let inv_val = real_branch_inventory_value(&state, branch_id).await?;
+    let period = q.period.as_deref().unwrap_or("today");
+    let ps = crate::pos::fetch_branch_pos_analytics(&state.pool, branch_id, period, true).await?;
     Ok(Json(json!({
         "branch_id": branch_id,
         "branch_name": br_name,
         "currency": cur,
+        "timezone": ps["timezone"],
+        "period": ps["period"],
+        "updated_at": ps["updated_at"],
         "is_synthetic_demo_data": false,
-        "sales_data_available": false,
+        "sales_data_available": true,
         "inventory_value": fmt2(inv_val),
-        "net_sales": null,
-        "cost_basis": null,
-        "gross_profit": null,
-        "gross_margin_percent": null,
+        "sales_count": ps["sales_count"],
+        "gross_sales": ps["gross_sales"],
+        "refunds_count": ps["refunds_count"],
+        "refunds_total": ps["refunds_total"],
+        "net_sales": ps["net_sales"],
+        "cost_basis": ps["cost_basis"],
+        "gross_profit": ps["gross_profit"],
+        "gross_margin_percent": ps["gross_margin_percent"],
+        "net_profit": null,
+        "open_shifts_count": ps["open_shifts_count"],
+        "cash_discrepancies_total": ps["cash_discrepancies_total"],
     })))
 }
 

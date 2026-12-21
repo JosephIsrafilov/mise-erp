@@ -91,6 +91,8 @@ jobs:
           ./target/release/mise-admin seed-demo
           ./target/release/mise-admin seed-catalog
           ./target/release/mise-admin seed-catalog
+          ./target/release/mise-admin seed-pos
+          ./target/release/mise-admin seed-pos
           ./target/release/mise-admin verify
           ./target/release/mise-admin transit-exceptions
 
@@ -184,7 +186,7 @@ jobs:
 
       - name: Verify standalone Python scripts have zero Django imports & clean syntax
         run: |
-          python -m py_compile scripts/test_api_contract_rust.py scripts/test_browser_e2e.py scripts/test_sprint03_e2e.py scripts/test_sprint03_4_e2e.py
+          python -m py_compile scripts/test_api_contract_rust.py scripts/test_browser_e2e.py scripts/test_sprint03_e2e.py scripts/test_sprint03_4_e2e.py scripts/test_sprint04_pos_e2e.py
           python scripts/test_api_contract_rust.py --self-test-mutation
 
   e2e:
@@ -274,6 +276,13 @@ jobs:
       - name: Sprint 03.4 / 03.5 browser E2E (Rust, includes snapshot stale count)
         run: python scripts/test_sprint03_4_e2e.py --base-url http://127.0.0.1:4300 --api-url http://127.0.0.1:8100 --screenshots-dir /tmp/mise-e2e-rs-s034
 
+      - name: Sprint 04 POS +48 AZN control shift E2E (Rust)
+        run: |
+          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-pos
+          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-pos
+          python scripts/test_sprint04_pos_e2e.py --base-url http://127.0.0.1:4300 --api-url http://127.0.0.1:8100 --shot-dir /tmp/mise-e2e-rs-s04
+          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin verify
+
       - name: Upload E2E screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -283,6 +292,7 @@ jobs:
             /tmp/mise-e2e-rs-s02
             /tmp/mise-e2e-rs-s03
             /tmp/mise-e2e-rs-s034
+            /tmp/mise-e2e-rs-s04
           if-no-files-found: ignore
 
       - name: Teardown disposable CI stacks

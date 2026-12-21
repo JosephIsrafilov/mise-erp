@@ -41,6 +41,8 @@ enum Cmd {
     SeedDemo,
     /// Idempotently seed 58 catalog products, attributes, suppliers, FIFO batches & inventory documents.
     SeedCatalog,
+    /// Idempotently seed Sprint 04 POS hybrid/retail/service registers and the +48 AZN control-shift fixture.
+    SeedPos,
     /// Verify schema, bidirectional balances-vs-ledger parity, batches, reservations, transit, and movement versions.
     Verify,
     /// Read-only report of open in_transit transfer lines with missing or ambiguous batch linkage.
@@ -289,6 +291,12 @@ const PERMS: &[(&str, &str, &str, &str)] = &[
         "Process refunds against existing sales",
     ),
     (
+        "pos.refund.approve",
+        "Approve POS refunds",
+        "pos",
+        "Approve and finalize customer refunds against completed sales",
+    ),
+    (
         "tables.manage",
         "Manage dining tables",
         "restaurant",
@@ -352,7 +360,7 @@ fn role_specs() -> Vec<(&'static str, &'static str, &'static str, Vec<&'static s
         ("manager", "Manager", "Branch/company operations manager with catalog, inventory, purchasing, profile, and financial visibility (no admin settings).", vec![
             "company.view","branch.view","warehouse.view","profile.view","profile.manage","category.view","category.manage",
             "catalog.view","catalog.manage","inventory.view","inventory.manage","purchasing.view","purchasing.manage",
-            "pos.sell","pos.refund","tables.manage","finance.view_cost","finance.view_margin","finance.view_profit","finance.view_reports","audit.view"
+            "pos.sell","pos.refund","pos.refund.approve","tables.manage","finance.view_cost","finance.view_margin","finance.view_profit","finance.view_reports","audit.view"
         ]),
         ("cashier", "Cashier", "POS operator restricted to assigned branch; NO access to purchase prices, cost, margin, profit, purchasing, reports, or admin settings.", vec![
             "branch.view","profile.view","category.view","catalog.view","inventory.view","pos.sell","pos.refund"
@@ -857,17 +865,37 @@ async fn seed_demo(pool: &PgPool) -> anyhow::Result<()> {
         &[],
     )
     .await?;
-    upsert_membership(
-        &mut tx,
-        cashier,
-        org_mise,
-        role_ids["cashier"],
-        false,
-        false,
-        &[c_ret],
-        &[b_ret_main],
+    if let Some(pos_hyb_id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM mise_branches WHERE company_id=$1 AND code='POS-HYB' LIMIT 1",
     )
-    .await?;
+    .bind(c_ret)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        upsert_membership(
+            &mut tx,
+            cashier,
+            org_mise,
+            role_ids["cashier"],
+            false,
+            false,
+            &[c_ret],
+            &[b_ret_main, pos_hyb_id],
+        )
+        .await?;
+    } else {
+        upsert_membership(
+            &mut tx,
+            cashier,
+            org_mise,
+            role_ids["cashier"],
+            false,
+            false,
+            &[c_ret],
+            &[b_ret_main],
+        )
+        .await?;
+    }
     upsert_membership(
         &mut tx,
         accountant,
@@ -3006,6 +3034,390 @@ async fn seed_catalog(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn seed_pos(pool: &PgPool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let (org_mise, c_ret): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT organization_id, id FROM mise_companies WHERE code='MISE-RET' LIMIT 1",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .context("Run `mise-admin seed-demo` before `mise-admin seed-pos`.")?;
+
+    let b_ret_main: Uuid = sqlx::query_scalar(
+        "SELECT id FROM mise_branches WHERE company_id=$1 AND code='RET-MAIN' LIMIT 1",
+    )
+    .bind(c_ret)
+    .fetch_one(&mut *tx)
+    .await?;
+    let wh_ret_main: Uuid = sqlx::query_scalar(
+        "SELECT id FROM mise_warehouses WHERE branch_id=$1 AND is_default=true LIMIT 1",
+    )
+    .bind(b_ret_main)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // Hybrid branch dedicated to Sprint 04 +48 AZN control shift.
+    let b_pos_hyb = get_or_create_branch(
+        &mut tx,
+        org_mise,
+        c_ret,
+        "POS-HYB",
+        "Гибридная точка POS",
+        "Баку, пр. Хатаи, 18",
+    )
+    .await?;
+    let wh_pos = get_or_create_wh(
+        &mut tx,
+        org_mise,
+        c_ret,
+        b_pos_hyb,
+        "WH-POS-1",
+        "Склад POS-точки",
+        true,
+    )
+    .await?;
+    ensure_profile(&mut tx, org_mise, c_ret, b_pos_hyb, "tire_shop", "hybrid").await?;
+    ensure_warehouse_locations_tx(&mut tx, wh_pos).await?;
+    let pos_main_loc_id = get_default_location_tx(&mut tx, wh_pos, "main").await?;
+    let pos_loc = load_location_ctx_tx(&mut tx, pos_main_loc_id).await?;
+
+    // Ensure cashier has access to POS-HYB alongside RET-MAIN (still excluded from HOSP-CAFE/SRV-MAIN/CASP-01).
+    let cashier_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM mise_users WHERE lower(email)='cashier@mise.az' LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let cashier_role_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM mise_roles WHERE code='cashier' LIMIT 1")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let (Some(cid_u), Some(rid_u)) = (cashier_id, cashier_role_id) {
+        if let Some(mid) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM mise_memberships WHERE user_id=$1 AND organization_id=$2 AND role_id=$3 LIMIT 1",
+        )
+        .bind(cid_u)
+        .bind(org_mise)
+        .bind(rid_u)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            sqlx::query("INSERT INTO mise_memberships_branches (membership_id, branch_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+                .bind(mid)
+                .bind(b_pos_hyb)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    // Registers: hybrid POS-HYB, retail RET-MAIN, and services SRV-MAIN.
+    let now = Utc::now();
+    #[allow(clippy::too_many_arguments)]
+    async fn ensure_register(
+        tx_ref: &mut Transaction<'_, Postgres>,
+        now: chrono::DateTime<Utc>,
+        org_id: Uuid,
+        comp_id: Uuid,
+        br_id: Uuid,
+        wh_id: Uuid,
+        code: &str,
+        name: &str,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO mise_pos_registers
+             (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, code, name, is_active)
+             VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,true)
+             ON CONFLICT (branch_id, code) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(now)
+        .bind(org_id)
+        .bind(comp_id)
+        .bind(br_id)
+        .bind(wh_id)
+        .bind(code)
+        .bind(name)
+        .execute(&mut **tx_ref)
+        .await?;
+        Ok(())
+    }
+    ensure_register(
+        &mut tx,
+        now,
+        org_mise,
+        c_ret,
+        b_pos_hyb,
+        wh_pos,
+        "REG-POS-1",
+        "Касса 1 · Гибрид",
+    )
+    .await?;
+    ensure_register(
+        &mut tx,
+        now,
+        org_mise,
+        c_ret,
+        b_ret_main,
+        wh_ret_main,
+        "REG-RET-1",
+        "Касса 1 · Розница",
+    )
+    .await?;
+
+    if let Some((c_srv, b_srv, wh_srv)) = sqlx::query_as::<_, (Uuid, Uuid, Uuid)>(
+        "SELECT b.company_id, b.id, w.id
+         FROM mise_branches b JOIN mise_warehouses w ON w.branch_id = b.id AND w.is_default = true
+         WHERE b.code = 'SRV-MAIN' LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        ensure_register(
+            &mut tx,
+            now,
+            org_mise,
+            c_srv,
+            b_srv,
+            wh_srv,
+            "REG-SRV-1",
+            "Касса 1 · Услуги",
+        )
+        .await?;
+        let srv_uom = ensure_uom(
+            &mut tx,
+            org_mise,
+            c_srv,
+            "svc",
+            "Услуга",
+            "Xidmət",
+            "Service",
+            "усл",
+            0,
+        )
+        .await?;
+        let _ = ensure_product(
+            &mut tx,
+            org_mise,
+            c_srv,
+            "SRV-DIAG-01",
+            "Диагностика авто",
+            "service",
+            None,
+            None,
+            srv_uom,
+            "0.00",
+            "30.00",
+            "25.00",
+            "0",
+            false,
+            "4760004000093",
+        )
+        .await?;
+    }
+
+    // Seed UoMs & exact +48 AZN control shift products for MISE-RET / WH-POS-1.
+    let uom_pcs = ensure_uom(
+        &mut tx,
+        org_mise,
+        c_ret,
+        "pcs",
+        "Штука",
+        "Ədəd",
+        "Piece",
+        "шт",
+        0,
+    )
+    .await?;
+    let uom_svc = ensure_uom(
+        &mut tx,
+        org_mise,
+        c_ret,
+        "svc",
+        "Услуга",
+        "Xidmət",
+        "Service",
+        "усл",
+        0,
+    )
+    .await?;
+
+    let (tsh_pid, tsh_m_vid) = ensure_product(
+        &mut tx,
+        org_mise,
+        c_ret,
+        "POS-TSH-001",
+        "Футболка Mise Classic",
+        "goods",
+        None,
+        None,
+        uom_pcs,
+        "14.00",
+        "25.00",
+        "20.00",
+        "2",
+        false,
+        "",
+    )
+    .await?;
+    // Ensure explicit M and L variants (set default M SKU separately if needed).
+    let tsh_m_vid = if sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT id FROM mise_product_variants WHERE company_id=$1 AND sku='POS-TSH-M' LIMIT 1",
+    )
+    .bind(c_ret)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten()
+    .is_some()
+    {
+        sqlx::query_scalar(
+            "SELECT id FROM mise_product_variants WHERE company_id=$1 AND sku='POS-TSH-M' LIMIT 1",
+        )
+        .bind(c_ret)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query("UPDATE mise_product_variants SET sku='POS-TSH-M', name='Футболка Mise Classic · M' WHERE id=$1")
+            .bind(tsh_m_vid)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO mise_barcodes (id, created_at, updated_at, organization_id, company_id, product_id, variant_id, code, barcode_type, is_primary, is_active) VALUES ($1,$2,$2,$3,$4,$5,$6,'4760004000017','ean13',true,true) ON CONFLICT (company_id, code) DO NOTHING")
+            .bind(Uuid::new_v4()).bind(now).bind(org_mise).bind(c_ret).bind(tsh_pid).bind(tsh_m_vid)
+            .execute(&mut *tx).await?;
+        tsh_m_vid
+    };
+    let tsh_l_vid = ensure_variant(
+        &mut tx,
+        org_mise,
+        c_ret,
+        tsh_pid,
+        "POS-TSH-L",
+        "Футболка Mise Classic · L",
+        Some("14.00"),
+        Some("25.00"),
+        "4760004000024",
+    )
+    .await?;
+
+    let (coffee_pid, coffee_vid) = ensure_product(
+        &mut tx,
+        org_mise,
+        c_ret,
+        "POS-COFFEE-01",
+        "Кофе Mise 250 мл",
+        "goods",
+        None,
+        None,
+        uom_pcs,
+        "1.50",
+        "4.00",
+        "3.00",
+        "2",
+        false,
+        "4760004000031",
+    )
+    .await?;
+    let (_mnt_pid, _mnt_vid) = ensure_product(
+        &mut tx,
+        org_mise,
+        c_ret,
+        "POS-MNT-01",
+        "Монтаж колеса",
+        "service",
+        None,
+        None,
+        uom_svc,
+        "0.00",
+        "40.00",
+        "30.00",
+        "0",
+        false,
+        "4760004000048",
+    )
+    .await?;
+    let (tire_pid, tire_vid) = ensure_product(
+        &mut tx,
+        org_mise,
+        c_ret,
+        "POS-TIRE-01",
+        "Шина 205/55 R16 Summer",
+        "goods",
+        None,
+        None,
+        uom_pcs,
+        "90.00",
+        "135.00",
+        "115.00",
+        "2",
+        false,
+        "4760004000055",
+    )
+    .await?;
+
+    // Receive exact opening balances into WH-POS-1 via idempotent FIFO receipt.
+    let recv_items: &[(Uuid, Uuid, &str, &str, &str, &str)] = &[
+        (
+            tsh_pid,
+            tsh_m_vid,
+            "10",
+            "14.00",
+            "POS-OPEN-TSH-M",
+            "seed-pos:wh-pos-1:tsh-m",
+        ),
+        (
+            tsh_pid,
+            tsh_l_vid,
+            "8",
+            "14.00",
+            "POS-OPEN-TSH-L",
+            "seed-pos:wh-pos-1:tsh-l",
+        ),
+        (
+            coffee_pid,
+            coffee_vid,
+            "10",
+            "1.50",
+            "POS-OPEN-COFFEE",
+            "seed-pos:wh-pos-1:coffee",
+        ),
+        (
+            tire_pid,
+            tire_vid,
+            "6",
+            "90.00",
+            "POS-OPEN-TIRE",
+            "seed-pos:wh-pos-1:tire",
+        ),
+    ];
+    for (pid, vid, qty_s, cost_s, batch, idem) in recv_items {
+        receive_stock_tx(
+            &mut tx,
+            &pos_loc,
+            *pid,
+            *vid,
+            qty_s.parse::<Decimal>()?,
+            cost_s.parse::<Decimal>()?,
+            "opening",
+            batch,
+            None,
+            None,
+            None,
+            "seed_pos",
+            "",
+            "SEED-POS",
+            idem,
+            "Sprint 04 control shift opening balance",
+            None,
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
+    let reg_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mise_pos_registers")
+        .fetch_one(pool)
+        .await?;
+    println!("POS seed complete: registers={reg_cnt}, branch=POS-HYB, WH-POS-1 (M=10, L=8, Coffee=10, Tire=6, Mounting=service).");
+    Ok(())
+}
+
 async fn verify(pool: &PgPool) -> anyhow::Result<()> {
     let tables = [
         "mise_users",
@@ -3123,7 +3535,77 @@ async fn verify(pool: &PgPool) -> anyhow::Result<()> {
         );
     }
 
-    println!("VERIFY OK: bidirectional ledger/balance qty+value+version, reservations, FIFO batch layers (4dp policy), and open in_transit links are clean.");
+    // Sprint 04 POS invariants (safe even when POS tables are empty).
+    let has_pos: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='mise_pos_shifts')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_pos {
+        let dup_open_shifts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM (
+                SELECT register_id FROM mise_pos_shifts WHERE status='open'
+                GROUP BY register_id HAVING COUNT(*) > 1
+             ) d",
+        )
+        .fetch_one(pool)
+        .await?;
+        if dup_open_shifts > 0 {
+            bail!("INVARIANT VIOLATION: {dup_open_shifts} registers have multiple open shifts");
+        }
+
+        let bad_completed_sales: i64 = sqlx::query_scalar(
+            "WITH pay_in AS (
+                SELECT sale_id,
+                       COALESCE(SUM(CASE WHEN method='cash' THEN amount ELSE 0 END), 0)::numeric(18,4) AS p_cash,
+                       COALESCE(SUM(CASE WHEN method='card' THEN amount ELSE 0 END), 0)::numeric(18,4) AS p_card
+                FROM mise_pos_payments
+                WHERE status='confirmed' AND direction='in' AND sale_id IS NOT NULL AND refund_id IS NULL
+                GROUP BY sale_id
+             )
+             SELECT COUNT(*) FROM mise_pos_sales s
+             LEFT JOIN pay_in p ON p.sale_id = s.id
+             WHERE s.status='completed'
+               AND (s.paid_cash + s.paid_card <> s.total_amount
+                    OR s.paid_cash <> COALESCE(p.p_cash, 0)
+                    OR s.paid_card <> COALESCE(p.p_card, 0))",
+        )
+        .fetch_one(pool)
+        .await?;
+        if bad_completed_sales > 0 {
+            bail!("INVARIANT VIOLATION: {bad_completed_sales} completed POS sales have payment mismatches");
+        }
+
+        let cancelled_active_pays: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM mise_pos_payments p
+             JOIN mise_pos_sales s ON s.id = p.sale_id
+             WHERE s.status='cancelled' AND p.status='confirmed' AND p.direction='in'",
+        )
+        .fetch_one(pool)
+        .await?;
+        if cancelled_active_pays > 0 {
+            bail!("INVARIANT VIOLATION: {cancelled_active_pays} cancelled POS sales still have confirmed incoming payments");
+        }
+
+        let bad_refund_allocs: i64 = sqlx::query_scalar(
+            "WITH alloc_sum AS (
+                SELECT rl.refund_id, COALESCE(SUM(ra.total_cost), 0)::numeric(18,4) AS restored
+                FROM mise_pos_refund_lines rl
+                LEFT JOIN mise_pos_refund_allocations ra ON ra.refund_line_id = rl.id
+                GROUP BY rl.refund_id
+             )
+             SELECT COUNT(*) FROM mise_pos_refunds r
+             LEFT JOIN alloc_sum a ON a.refund_id = r.id
+             WHERE r.status='completed' AND r.total_cost_restored <> COALESCE(a.restored, 0)",
+        )
+        .fetch_one(pool)
+        .await?;
+        if bad_refund_allocs > 0 {
+            bail!("INVARIANT VIOLATION: {bad_refund_allocs} completed POS refunds have restored-cost allocation drift");
+        }
+    }
+
+    println!("VERIFY OK: bidirectional ledger/balance qty+value+version, reservations, FIFO batch layers (4dp policy), open in_transit links, and POS invariants are clean.");
     Ok(())
 }
 
@@ -3384,6 +3866,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::AdoptDjangoSchema => adopt_django_schema(&pool).await?,
         Cmd::SeedDemo => seed_demo(&pool).await?,
         Cmd::SeedCatalog => seed_catalog(&pool).await?,
+        Cmd::SeedPos => seed_pos(&pool).await?,
         Cmd::Verify => verify(&pool).await?,
         Cmd::TransitExceptions => transit_exceptions(&pool).await?,
         Cmd::RebuildStock => {
