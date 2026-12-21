@@ -2819,8 +2819,8 @@ pub async fn adjustment_post(
 
 async fn fetch_count_dto(state: &AppState, id: Uuid, include_cost: bool) -> AppResult<Value> {
     #[allow(clippy::type_complexity)]
-    let r: (Uuid, Uuid, Uuid, Uuid, String, Uuid, String, String, String, String, DateTime<Utc>, Option<Uuid>, Option<DateTime<Utc>>, DateTime<Utc>) = sqlx::query_as(
-        "SELECT c.id, c.company_id, c.branch_id, c.warehouse_id, w.name, c.location_id, l.code, c.number, c.status, c.notes, c.counted_at, c.created_by_id, c.posted_at, c.created_at
+    let r: (Uuid, Uuid, Uuid, Uuid, String, Uuid, String, String, String, String, DateTime<Utc>, Option<Uuid>, Option<Uuid>, Option<DateTime<Utc>>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT c.id, c.company_id, c.branch_id, c.warehouse_id, w.name, c.location_id, l.code, c.number, c.status, c.notes, c.counted_at, c.created_by_id, c.snapshot_id, c.posted_at, c.created_at
          FROM mise_inventory_counts c JOIN mise_warehouses w ON w.id = c.warehouse_id JOIN mise_stock_locations l ON l.id = c.location_id
          WHERE c.id=$1",
     ).bind(id).fetch_one(&state.pool).await?;
@@ -2848,8 +2848,243 @@ async fn fetch_count_dto(state: &AppState, id: Uuid, include_cost: bool) -> AppR
     Ok(json!({
         "id": r.0, "company": r.1, "branch": r.2, "warehouse": r.3, "warehouse_name": r.4,
         "location": r.5, "location_code": r.6, "number": r.7, "status": r.8,
-        "notes": r.9, "counted_at": r.10, "created_by": r.11, "posted_at": r.12, "lines": lines, "created_at": r.13,
+        "notes": r.9, "counted_at": r.10, "created_by": r.11, "snapshot_id": r.12,
+        "posted_at": r.13, "lines": lines, "created_at": r.14,
     }))
+}
+
+async fn fetch_snapshot_dto(state: &AppState, snapshot_id: Uuid) -> AppResult<Value> {
+    #[allow(clippy::type_complexity)]
+    let r: Option<(Uuid, Uuid, Uuid, Uuid, String, Uuid, String, DateTime<Utc>, Uuid, String, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT s.id, s.company_id, s.branch_id, s.warehouse_id, w.name, s.location_id, l.code, s.captured_at, s.captured_by_id, s.status, s.consumed_by_count_id, s.notes
+         FROM mise_inventory_count_snapshots s
+         JOIN mise_warehouses w ON w.id = s.warehouse_id
+         JOIN mise_stock_locations l ON l.id = s.location_id
+         WHERE s.id = $1",
+    )
+    .bind(snapshot_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let r = r.ok_or_else(|| AppError::NotFound("Inventory count snapshot not found.".into()))?;
+    let line_rows: Vec<(Uuid, Uuid, String, Decimal, i64)> = sqlx::query_as(
+        "SELECT sl.product_id, sl.variant_id, v.sku, sl.system_qty, sl.movement_version
+         FROM mise_inventory_count_snapshot_lines sl
+         JOIN mise_product_variants v ON v.id = sl.variant_id
+         WHERE sl.snapshot_id = $1
+         ORDER BY v.sku, sl.variant_id",
+    )
+    .bind(snapshot_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let lines: Vec<Value> = line_rows
+        .into_iter()
+        .map(|l| {
+            json!({
+                "product": l.0,
+                "variant": l.1,
+                "variant_sku": l.2,
+                "system_qty": fmt4(l.3),
+                "movement_version": l.4,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "id": r.0,
+        "company": r.1,
+        "branch": r.2,
+        "warehouse": r.3,
+        "warehouse_name": r.4,
+        "location": r.5,
+        "location_code": r.6,
+        "captured_at": r.7,
+        "captured_by": r.8,
+        "status": r.9,
+        "consumed_by_count_id": r.10,
+        "notes": r.11,
+        "lines_count": lines.len(),
+        "lines": lines,
+    }))
+}
+
+pub async fn counts_snapshot_create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let user = state.require_user(&headers).await?;
+    let wh_id = parse_uuid_param(
+        body.get("warehouse").and_then(|v| v.as_str()).unwrap_or(""),
+        "warehouse",
+    )?;
+    let scope = require_wh_perm(&state, &user, wh_id, "inventory.manage").await?;
+    if body.get("captured_at").is_some() || body.get("counted_at").is_some() {
+        return Err(AppError::BadRequest(
+            "Snapshot timestamp is assigned strictly by the server.".into(),
+        ));
+    }
+    let notes = body.get("notes").and_then(|v| v.as_str()).unwrap_or("");
+    let mut tx = state.pool.begin().await?;
+    let loc_id = if let Some(s) = body
+        .get("location")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        let lid = parse_uuid_param(s, "location")?;
+        let loc_wh: Option<Uuid> =
+            sqlx::query_scalar("SELECT warehouse_id FROM mise_stock_locations WHERE id=$1")
+                .bind(lid)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if loc_wh != Some(wh_id) {
+            return Err(AppError::BadRequest(
+                "Location does not belong to the selected warehouse.".into(),
+            ));
+        }
+        lid
+    } else {
+        get_default_location_tx(&mut tx, wh_id, "main").await?
+    };
+
+    let now = Utc::now();
+    let snap_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO mise_inventory_count_snapshots
+         (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, captured_at, captured_by_id, status, notes)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$2,$8,'open',$9)",
+    )
+    .bind(snap_id)
+    .bind(now)
+    .bind(scope.organization_id)
+    .bind(scope.company_id)
+    .bind(scope.branch_id)
+    .bind(wh_id)
+    .bind(loc_id)
+    .bind(user.id)
+    .bind(notes)
+    .execute(&mut *tx)
+    .await?;
+
+    // Snapshot all current balances in this location with a consistent read lock.
+    let bal_rows: Vec<(Uuid, Uuid, Decimal, i64)> = sqlx::query_as(
+        "SELECT product_id, variant_id, on_hand_qty, movement_version
+         FROM mise_stock_balances
+         WHERE location_id=$1
+         ORDER BY variant_id
+         FOR SHARE",
+    )
+    .bind(loc_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut captured = std::collections::BTreeSet::new();
+    for (pid, vid, qty, ver) in bal_rows {
+        captured.insert(vid);
+        sqlx::query(
+            "INSERT INTO mise_inventory_count_snapshot_lines
+             (id, created_at, snapshot_id, product_id, variant_id, system_qty, movement_version)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(now)
+        .bind(snap_id)
+        .bind(pid)
+        .bind(vid)
+        .bind(qty)
+        .bind(ver)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // Optional explicit variant_ids allow pinning absent rows (system_qty=0, version=0).
+    if let Some(arr) = body.get("variant_ids").and_then(|v| v.as_array()) {
+        for v in arr {
+            let vid = parse_uuid_param(v.as_str().unwrap_or(""), "variant_ids")?;
+            if captured.contains(&vid) {
+                continue;
+            }
+            let (pid, _, _, _) = validate_variant_tx(&mut tx, vid, scope.company_id).await?;
+            captured.insert(vid);
+            sqlx::query(
+                "INSERT INTO mise_inventory_count_snapshot_lines
+                 (id, created_at, snapshot_id, product_id, variant_id, system_qty, movement_version)
+                 VALUES ($1,$2,$3,$4,$5,0,0)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(now)
+            .bind(snap_id)
+            .bind(pid)
+            .bind(vid)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    record_audit_event_tx(
+        &mut tx,
+        "inventory.count_snapshot_created",
+        "inventory_count_snapshot",
+        &snap_id.to_string(),
+        Some(user.id),
+        &user.email,
+        Some(scope.organization_id),
+        Some(scope.company_id),
+        Some(scope.branch_id),
+        json!({"warehouse": wh_id, "location": loc_id, "captured_at": now, "lines": captured.len()}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(fetch_snapshot_dto(&state, snap_id).await?),
+    ))
+}
+
+pub async fn counts_snapshot_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<InvQuery>,
+) -> AppResult<Json<Vec<Value>>> {
+    let user = state.require_user(&headers).await?;
+    let whs = scoped_warehouses(
+        &state,
+        &user,
+        "inventory.view",
+        q.branch_id.as_deref(),
+        q.warehouse_id.as_deref(),
+    )
+    .await?;
+    if whs.is_empty() {
+        return Ok(Json(vec![]));
+    }
+    let wh_ids: Vec<Uuid> = whs.into_iter().map(|w| w.id).collect();
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM mise_inventory_count_snapshots WHERE warehouse_id = ANY($1) ORDER BY captured_at DESC LIMIT 50",
+    )
+    .bind(&wh_ids)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        out.push(fetch_snapshot_dto(&state, id).await?);
+    }
+    Ok(Json(out))
+}
+
+pub async fn counts_snapshot_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let user = state.require_user(&headers).await?;
+    let snap_id = parse_uuid_param(&id, "id")?;
+    let wh_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT warehouse_id FROM mise_inventory_count_snapshots WHERE id=$1")
+            .bind(snap_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let wh_id =
+        wh_id.ok_or_else(|| AppError::NotFound("Inventory count snapshot not found.".into()))?;
+    require_wh_perm(&state, &user, wh_id, "inventory.view").await?;
+    Ok(Json(fetch_snapshot_dto(&state, snap_id).await?))
 }
 
 pub async fn counts_list(
@@ -2895,33 +3130,66 @@ pub async fn counts_create(
         .and_then(|v| v.as_array())
         .filter(|a| !a.is_empty())
         .ok_or_else(|| AppError::field_error("lines", "At least one count line is required."))?;
+    if body.get("counted_at").is_some() {
+        return Err(AppError::BadRequest(
+            "Client-supplied counted_at is forbidden. Capture a server snapshot via POST /api/v1/inventory/counts/snapshot/ before counting.".into(),
+        ));
+    }
+    if body.get("baseline_movement_version").is_some() {
+        return Err(AppError::BadRequest(
+            "Client-supplied baseline_movement_version is forbidden.".into(),
+        ));
+    }
+    let snapshot_id = match body.get("snapshot_id").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => parse_uuid_param(raw.trim(), "snapshot_id")?,
+        _ => {
+            return Err(AppError::BadRequest(
+                "snapshot_id is required. Capture a server snapshot via POST /api/v1/inventory/counts/snapshot/ before physical counting.".into(),
+            ));
+        }
+    };
     let mut tx = state.pool.begin().await?;
+    #[allow(clippy::type_complexity)]
+    let snap_row: Option<(Uuid, Uuid, DateTime<Utc>, String)> = sqlx::query_as(
+        "SELECT warehouse_id, location_id, captured_at, status
+         FROM mise_inventory_count_snapshots
+         WHERE id=$1 FOR UPDATE",
+    )
+    .bind(snapshot_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((snap_wh_id, snap_loc_id, counted_at, snap_status)) = snap_row else {
+        return Err(AppError::NotFound(
+            "Inventory count snapshot not found.".into(),
+        ));
+    };
+    if snap_wh_id != wh_id {
+        return Err(AppError::BadRequest(
+            "Snapshot belongs to a different warehouse.".into(),
+        ));
+    }
+    if snap_status != "open" {
+        return Err(AppError::Conflict(format!(
+            "Snapshot {snapshot_id} is already {snap_status}. Capture a new snapshot."
+        )));
+    }
     let loc_id = if let Some(s) = body
         .get("location")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
     {
-        parse_uuid_param(s, "location")?
+        let lid = parse_uuid_param(s, "location")?;
+        if lid != snap_loc_id {
+            return Err(AppError::BadRequest(
+                "Location does not match the captured snapshot.".into(),
+            ));
+        }
+        lid
     } else {
-        get_default_location_tx(&mut tx, wh_id, "main").await?
+        snap_loc_id
     };
     let cnt_id = Uuid::new_v4();
     let now = Utc::now();
-    // Explicit count snapshot timestamp: captured when the count draft is created (or supplied past timestamp).
-    let counted_at: DateTime<Utc> = match body.get("counted_at").and_then(|v| v.as_str()) {
-        Some(raw) if !raw.trim().is_empty() => {
-            let parsed = DateTime::parse_from_rfc3339(raw.trim())
-                .map_err(|_| AppError::BadRequest("Invalid RFC3339 counted_at timestamp.".into()))?
-                .with_timezone(&Utc);
-            if parsed > now + chrono::Duration::seconds(60) {
-                return Err(AppError::BadRequest(
-                    "counted_at cannot be in the future.".into(),
-                ));
-            }
-            parsed
-        }
-        _ => now,
-    };
     let number = body
         .get("number")
         .and_then(|v| v.as_str())
@@ -2931,12 +3199,17 @@ pub async fn counts_create(
     let notes = body.get("notes").and_then(|v| v.as_str()).unwrap_or("");
     sqlx::query(
         "INSERT INTO mise_inventory_counts
-         (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, number, status, idempotency_key, notes, counted_at, posted_at, created_by_id, posted_by_id)
-         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,'draft','',$9,$10,NULL,$11,NULL)",
+         (id, created_at, updated_at, organization_id, company_id, branch_id, warehouse_id, location_id, number, status, idempotency_key, notes, counted_at, posted_at, created_by_id, posted_by_id, snapshot_id)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,'draft','',$9,$10,NULL,$11,NULL,$12)",
     ).bind(cnt_id).bind(now).bind(scope.organization_id).bind(scope.company_id).bind(scope.branch_id)
-     .bind(wh_id).bind(loc_id).bind(&number).bind(notes).bind(counted_at).bind(user.id).execute(&mut *tx).await?;
+     .bind(wh_id).bind(loc_id).bind(&number).bind(notes).bind(counted_at).bind(user.id).bind(snapshot_id).execute(&mut *tx).await?;
     let mut seen_variants = std::collections::BTreeSet::new();
     for item in lines {
+        if item.get("baseline_movement_version").is_some() || item.get("system_qty").is_some() {
+            return Err(AppError::BadRequest(
+                "Client-supplied system_qty or baseline_movement_version is forbidden.".into(),
+            ));
+        }
         let vid = parse_uuid_param(
             item.get("variant").and_then(|v| v.as_str()).unwrap_or(""),
             "variant",
@@ -2963,9 +3236,9 @@ pub async fn counts_create(
         let lnotes = item.get("notes").and_then(|v| v.as_str()).unwrap_or("");
         let (pid, _, _, _) = validate_variant_tx(&mut tx, vid, scope.company_id).await?;
         let snap: Option<(Decimal, i64)> = sqlx::query_as(
-            "SELECT on_hand_qty, movement_version FROM mise_stock_balances WHERE location_id=$1 AND variant_id=$2",
+            "SELECT system_qty, movement_version FROM mise_inventory_count_snapshot_lines WHERE snapshot_id=$1 AND variant_id=$2",
         )
-        .bind(loc_id)
+        .bind(snapshot_id)
         .bind(vid)
         .fetch_optional(&mut *tx)
         .await?;
@@ -2977,6 +3250,14 @@ pub async fn counts_create(
         ).bind(Uuid::new_v4()).bind(now).bind(cnt_id).bind(pid).bind(vid).bind(sys_qty).bind(counted).bind(q4(counted - sys_qty)).bind(ucost).bind(base_ver).bind(lnotes)
          .execute(&mut *tx).await?;
     }
+    sqlx::query(
+        "UPDATE mise_inventory_count_snapshots SET status='consumed', consumed_by_count_id=$1, updated_at=$2 WHERE id=$3",
+    )
+    .bind(cnt_id)
+    .bind(now)
+    .bind(snapshot_id)
+    .execute(&mut *tx)
+    .await?;
     record_audit_event_tx(
         &mut tx,
         "inventory.count_created",
@@ -2987,7 +3268,7 @@ pub async fn counts_create(
         Some(scope.organization_id),
         Some(scope.company_id),
         Some(scope.branch_id),
-        json!({"number": number, "counted_at": counted_at, "lines": lines.len()}),
+        json!({"number": number, "snapshot_id": snapshot_id, "counted_at": counted_at, "lines": lines.len()}),
     )
     .await?;
     tx.commit().await?;
@@ -3028,8 +3309,8 @@ pub async fn count_post(
     let scope = require_wh_perm(&state, &user, wh_id, "inventory.manage").await?;
 
     let mut tx = state.pool.begin().await?;
-    let (org_id, loc_id, number, status, cur_idem, counted_at): (Uuid, Uuid, String, String, String, DateTime<Utc>) = sqlx::query_as(
-        "SELECT organization_id, location_id, number, status, idempotency_key, counted_at FROM mise_inventory_counts WHERE id=$1 FOR UPDATE",
+    let (org_id, loc_id, number, status, cur_idem, counted_at, snapshot_id): (Uuid, Uuid, String, String, String, DateTime<Utc>, Option<Uuid>) = sqlx::query_as(
+        "SELECT organization_id, location_id, number, status, idempotency_key, counted_at, snapshot_id FROM mise_inventory_counts WHERE id=$1 FOR UPDATE",
     ).bind(cnt_id).fetch_one(&mut *tx).await?;
     if !idem.is_empty() {
         let holder: Option<String> = sqlx::query_scalar("SELECT number FROM mise_inventory_counts WHERE organization_id=$1 AND idempotency_key=$2 AND id <> $3 LIMIT 1")
@@ -3057,6 +3338,18 @@ pub async fn count_post(
             "Inventory count {number} is already {status}."
         )));
     }
+    if snapshot_id.is_none() {
+        return Err(AppError::ConflictJson(json!({
+            "code": "stale_inventory_count",
+            "reason": "legacy_draft_no_snapshot",
+            "detail": format!(
+                "Inventory count {number} was created without a trusted server snapshot. Capture a new snapshot and recount before posting."
+            ),
+            "action_required": "recount",
+            "counted_at": counted_at,
+            "conflicts": [],
+        })));
+    }
     let loc = load_location_ctx_tx(&mut tx, loc_id).await?;
     #[allow(clippy::type_complexity)]
     let lines: Vec<(Uuid, Uuid, Uuid, String, Decimal, Decimal, i64, Decimal, Decimal, String)> = sqlx::query_as(
@@ -3075,12 +3368,13 @@ pub async fn count_post(
     let mut conflicts = Vec::new();
     for line in &lines {
         let bal = lock_or_create_balance_tx(&mut tx, &loc, line.1, line.2).await?;
-        if bal.movement_version != line.6 {
+        if bal.movement_version != line.6 || bal.on_hand_qty != line.4 {
             conflicts.push(json!({
                 "variant": line.2,
                 "sku": line.3,
                 "baseline_qty": fmt4(line.4),
                 "current_qty": fmt4(bal.on_hand_qty),
+                "counted_qty": fmt4(line.5),
                 "baseline_movement_version": line.6,
                 "current_movement_version": bal.movement_version,
                 "counted_at": counted_at,

@@ -8,9 +8,9 @@ use mise_core::decimal::q4;
 use mise_core::{AppConfig, AppError};
 use mise_modules::audit::{logs as audit_logs_handler, AuditQuery};
 use mise_modules::inventory::{
-    count_post, counts_create, direct_issue, direct_receive, ensure_warehouse_locations_tx,
-    get_default_location_tx, load_location_ctx_tx, receive_stock_tx, transfer_post,
-    transfer_receive, transfers_create,
+    count_post, counts_create, counts_snapshot_create, direct_issue, direct_receive,
+    ensure_warehouse_locations_tx, get_default_location_tx, load_location_ctx_tx, receive_stock_tx,
+    transfer_post, transfer_receive, transfers_create,
 };
 use mise_modules::state::AppState;
 use rust_decimal::Decimal;
@@ -667,6 +667,17 @@ async fn transit_legacy_ambiguous_batch_returns_conflict_not_wrong_sku() {
     }
 }
 
+async fn take_snap(f: &Fixture, wh_id: Uuid) -> serde_json::Value {
+    let (_, Json(snap)) = counts_snapshot_create(
+        State(f.state.clone()),
+        f.owner_headers.clone(),
+        Json(json!({ "warehouse": wh_id.to_string() })),
+    )
+    .await
+    .expect("capture snapshot");
+    snap
+}
+
 #[tokio::test]
 async fn stale_inventory_count_blocks_receipt_issue_missing_row_and_plus_minus() {
     let Some(pool) = test_pool().await else {
@@ -674,12 +685,55 @@ async fn stale_inventory_count_blocks_receipt_issue_missing_row_and_plus_minus()
     };
     let f = setup_fixture(pool).await;
 
-    // 1. Missing balance row at count creation time -> later receipt +5 must conflict.
+    // 0. Client bypass guards: missing snapshot_id, backdated counted_at, spoofed version all 400.
+    assert!(matches!(
+        counts_create(
+            State(f.state.clone()),
+            f.owner_headers.clone(),
+            Json(json!({
+                "warehouse": f.wh_src.to_string(),
+                "lines": [{ "variant": f.var_id.to_string(), "counted_qty": "10" }],
+            })),
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+    let snap_guard = take_snap(&f, f.wh_src).await;
+    assert!(matches!(
+        counts_create(
+            State(f.state.clone()),
+            f.owner_headers.clone(),
+            Json(json!({
+                "warehouse": f.wh_src.to_string(),
+                "snapshot_id": snap_guard["id"],
+                "counted_at": "2020-01-01T10:00:00Z",
+                "lines": [{ "variant": f.var_id.to_string(), "counted_qty": "10" }],
+            })),
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+    assert!(matches!(
+        counts_create(
+            State(f.state.clone()),
+            f.owner_headers.clone(),
+            Json(json!({
+                "warehouse": f.wh_src.to_string(),
+                "snapshot_id": snap_guard["id"],
+                "lines": [{ "variant": f.var_id.to_string(), "counted_qty": "10", "baseline_movement_version": 99 }],
+            })),
+        )
+        .await,
+        Err(AppError::BadRequest(_))
+    ));
+
+    // 1. Missing balance row at snapshot time -> later receipt +10 must conflict.
     let (_, Json(c_empty)) = counts_create(
         State(f.state.clone()),
         f.owner_headers.clone(),
         Json(json!({
             "warehouse": f.wh_src.to_string(),
+            "snapshot_id": snap_guard["id"],
             "lines": [{ "variant": f.var_id.to_string(), "counted_qty": "0" }],
         })),
     )
@@ -737,12 +791,95 @@ async fn stale_inventory_count_blocks_receipt_issue_missing_row_and_plus_minus()
     );
     assert_eq!(author, Some(f.owner_id));
 
+    // 1b. Control example (03.5): 10:00 snapshot sees 10 -> 10:05 issue 2 (stock=8) -> 10:10 enter counted 10.
+    // MUST return 409 stale_inventory_count and MUST NOT return the 2 sold units!
+    let snap_10 = take_snap(&f, f.wh_src).await;
+    let _ = direct_issue(
+        State(f.state.clone()),
+        f.owner_headers.clone(),
+        Json(json!({
+            "warehouse": f.wh_src.to_string(),
+            "variant": f.var_id.to_string(),
+            "qty": "2",
+        })),
+    )
+    .await
+    .unwrap();
+    let (_, Json(c_10_late)) = counts_create(
+        State(f.state.clone()),
+        f.owner_headers.clone(),
+        Json(json!({
+            "warehouse": f.wh_src.to_string(),
+            "snapshot_id": snap_10["id"],
+            "lines": [{ "variant": f.var_id.to_string(), "counted_qty": "10" }],
+        })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(c_10_late["lines"][0]["system_qty"], "10.0000");
+    assert!(matches!(
+        count_post(
+            State(f.state.clone()),
+            f.owner_headers.clone(),
+            Path(c_10_late["id"].as_str().unwrap().to_string()),
+            None,
+        )
+        .await,
+        Err(AppError::ConflictJson(ref v)) if v["code"] == "stale_inventory_count"
+    ));
+    let still_8: Decimal = sqlx::query_scalar(
+        "SELECT on_hand_qty FROM mise_stock_balances WHERE location_id=$1 AND variant_id=$2",
+    )
+    .bind(f.loc_src_main)
+    .bind(f.var_id)
+    .fetch_one(&f.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(q4(still_8), q4("8".parse().unwrap()));
+    // Re-receive 2 so remaining sub-tests start from 10.
+    let _ = direct_receive(
+        State(f.state.clone()),
+        f.owner_headers.clone(),
+        Json(json!({
+            "warehouse": f.wh_src.to_string(),
+            "variant": f.var_id.to_string(),
+            "qty": "2",
+            "unit_cost": "50.00",
+        })),
+    )
+    .await
+    .unwrap();
+
+    // 1c. Legacy draft without snapshot_id -> MUST reject with 409 legacy_draft_no_snapshot.
+    sqlx::query("UPDATE mise_inventory_counts SET snapshot_id=NULL WHERE id=$1")
+        .bind(Uuid::parse_str(&c_empty_id).unwrap())
+        .execute(&f.state.pool)
+        .await
+        .unwrap();
+    match count_post(
+        State(f.state.clone()),
+        f.owner_headers.clone(),
+        Path(c_empty_id),
+        None,
+    )
+    .await
+    .unwrap_err()
+    {
+        AppError::ConflictJson(v) => {
+            assert_eq!(v["code"], "stale_inventory_count");
+            assert_eq!(v["reason"], "legacy_draft_no_snapshot");
+        }
+        other => panic!("expected legacy_draft_no_snapshot, got {other:?}"),
+    }
+
     // 2. +5 then -5 returns on_hand_qty to 10, but movement_version changed -> MUST still conflict!
+    let snap_pm = take_snap(&f, f.wh_src).await;
     let (_, Json(c_pm)) = counts_create(
         State(f.state.clone()),
         f.owner_headers.clone(),
         Json(json!({
             "warehouse": f.wh_src.to_string(),
+            "snapshot_id": snap_pm["id"],
             "lines": [{ "variant": f.var_id.to_string(), "counted_qty": "9" }],
         })),
     )
@@ -794,12 +931,89 @@ async fn stale_inventory_count_blocks_receipt_issue_missing_row_and_plus_minus()
         other => panic!("expected ConflictJson after +5/-5, got {other:?}"),
     }
 
+    // 2b. Multi-line count where only 1 line changed -> ZERO lines posted!
+    let v2_id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO mise_product_variants (id, created_at, updated_at, organization_id, company_id, product_id, name, sku, is_default, is_archived, is_active)
+         VALUES ($1,$2,$2,$3,$4,$5,'Second','MULTI-2',false,false,true)",
+    )
+    .bind(v2_id)
+    .bind(now)
+    .bind(f.org_id)
+    .bind(f.comp_id)
+    .bind(f.prod_id)
+    .execute(&f.state.pool)
+    .await
+    .unwrap();
+    let _ = direct_receive(
+        State(f.state.clone()),
+        f.owner_headers.clone(),
+        Json(json!({
+            "warehouse": f.wh_src.to_string(),
+            "variant": v2_id.to_string(),
+            "qty": "6",
+            "unit_cost": "20.00",
+        })),
+    )
+    .await
+    .unwrap();
+    let snap_multi = take_snap(&f, f.wh_src).await;
+    let (_, Json(c_multi)) = counts_create(
+        State(f.state.clone()),
+        f.owner_headers.clone(),
+        Json(json!({
+            "warehouse": f.wh_src.to_string(),
+            "snapshot_id": snap_multi["id"],
+            "lines": [
+                { "variant": f.var_id.to_string(), "counted_qty": "7" },
+                { "variant": v2_id.to_string(), "counted_qty": "6" },
+            ],
+        })),
+    )
+    .await
+    .unwrap();
+    // Move only v2_id by 1 unit -> whole document MUST abort without touching f.var_id!
+    let _ = direct_issue(
+        State(f.state.clone()),
+        f.owner_headers.clone(),
+        Json(json!({
+            "warehouse": f.wh_src.to_string(),
+            "variant": v2_id.to_string(),
+            "qty": "1",
+        })),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        count_post(
+            State(f.state.clone()),
+            f.owner_headers.clone(),
+            Path(c_multi["id"].as_str().unwrap().to_string()),
+            None,
+        )
+        .await,
+        Err(AppError::ConflictJson(ref v)) if v["code"] == "stale_inventory_count" && v["conflicts"].as_array().unwrap().len() == 1
+    ));
+    let v1_unchanged: Decimal = sqlx::query_scalar(
+        "SELECT on_hand_qty FROM mise_stock_balances WHERE location_id=$1 AND variant_id=$2",
+    )
+    .bind(f.loc_src_main)
+    .bind(f.var_id)
+    .fetch_one(&f.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(q4(v1_unchanged), q4("10".parse().unwrap()));
+
     // 3. Overlapping counts posted concurrently: exactly 1 succeeds, 1 conflicts.
+    let snap_c1 = take_snap(&f, f.wh_src).await;
+    let snap_c2 = take_snap(&f, f.wh_src).await;
     let (_, Json(c1)) = counts_create(
         State(f.state.clone()),
         f.owner_headers.clone(),
         Json(json!({
             "warehouse": f.wh_src.to_string(),
+            "snapshot_id": snap_c1["id"],
             "lines": [{ "variant": f.var_id.to_string(), "counted_qty": "8" }],
         })),
     )
@@ -810,6 +1024,7 @@ async fn stale_inventory_count_blocks_receipt_issue_missing_row_and_plus_minus()
         f.owner_headers.clone(),
         Json(json!({
             "warehouse": f.wh_src.to_string(),
+            "snapshot_id": snap_c2["id"],
             "lines": [{ "variant": f.var_id.to_string(), "counted_qty": "12" }],
         })),
     )
@@ -847,11 +1062,13 @@ async fn transactional_audit_rolls_back_inventory_and_checks_permissions() {
     let exp = NaiveDate::from_ymd_opt(2028, 1, 1).unwrap();
     seed_batch(&f, "AUD-1", "5", "40.0000", f.sup_a, exp, Utc::now()).await;
 
+    let snap_aud = take_snap(&f, f.wh_src).await;
     let (_, Json(cnt)) = counts_create(
         State(f.state.clone()),
         f.owner_headers.clone(),
         Json(json!({
             "warehouse": f.wh_src.to_string(),
+            "snapshot_id": snap_aud["id"],
             "lines": [{ "variant": f.var_id.to_string(), "counted_qty": "3" }],
         })),
     )

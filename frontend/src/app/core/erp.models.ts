@@ -369,6 +369,17 @@ export interface StockAdjustment {
   }>;
 }
 
+export interface InventoryCountSnapshot {
+  id: string;
+  warehouse: string;
+  warehouse_name: string;
+  location: string;
+  location_code: string;
+  captured_at: string;
+  status: string;
+  lines_count: number;
+}
+
 export interface InventoryCount {
   id: string;
   warehouse_name: string;
@@ -376,6 +387,8 @@ export interface InventoryCount {
   number: string;
   status: string;
   notes: string;
+  counted_at?: string;
+  snapshot_id?: string | null;
   posted_at: string | null;
   created_at: string;
   lines: Array<{
@@ -385,6 +398,7 @@ export interface InventoryCount {
     system_qty: string;
     counted_qty: string;
     variance_qty: string;
+    baseline_movement_version?: number;
     unit_cost?: string;
     total_cost_impact?: string;
   }>;

@@ -33,7 +33,7 @@ async fn health(State(state): State<AppState>) -> Response {
             "service": "mise-rust-backend",
             "database": db_status,
             "odoo_dependency": false,
-            "version": "0.3.2",
+            "version": "0.3.5",
         })),
     )
         .into_response()
@@ -68,7 +68,7 @@ fn openapi_spec() -> Value {
         "openapi": "3.1.0",
         "info": {
             "title": "Mise ERP Core API (Rust)",
-            "version": "0.3.2",
+            "version": "0.3.5",
             "description": "Independent multi-tenant ERP/POS core built with Rust, Axum, Tokio, SQLx, and PostgreSQL 16. Zero Odoo runtime dependency."
         },
         "servers": [{ "url": "/" }],
@@ -137,7 +137,10 @@ fn openapi_spec() -> Value {
             "/api/v1/inventory/transfers/{id}/receive/": { "post": {} },
             "/api/v1/inventory/adjustments/": { "get": {}, "post": {} },
             "/api/v1/inventory/adjustments/{id}/post/": { "post": {} },
-            "/api/v1/inventory/counts/": { "get": {}, "post": {} },
+            "/api/v1/inventory/counts/snapshot/": { "post": { "summary": "Capture immutable pre-count server snapshot" } },
+            "/api/v1/inventory/counts/snapshots/": { "get": { "summary": "List count snapshots" } },
+            "/api/v1/inventory/counts/snapshots/{id}/": { "get": { "summary": "Count snapshot detail" } },
+            "/api/v1/inventory/counts/": { "get": {}, "post": { "summary": "Create count draft bound to server snapshot_id (no client counted_at)" } },
             "/api/v1/inventory/counts/{id}/post/": { "post": {} },
             "/api/v1/inventory/rebuild-balances/": { "post": {} },
             "/api/v1/purchasing/suppliers/": { "get": {}, "post": {} },
@@ -376,6 +379,18 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/inventory/adjustments/{id}/post/",
             post(inventory::adjustment_post),
+        )
+        .route(
+            "/inventory/counts/snapshot/",
+            post(inventory::counts_snapshot_create),
+        )
+        .route(
+            "/inventory/counts/snapshots/",
+            get(inventory::counts_snapshot_list),
+        )
+        .route(
+            "/inventory/counts/snapshots/{id}/",
+            get(inventory::counts_snapshot_detail),
         )
         .route(
             "/inventory/counts/",
