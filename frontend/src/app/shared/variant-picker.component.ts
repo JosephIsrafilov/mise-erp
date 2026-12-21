@@ -486,6 +486,7 @@ export class VariantPickerComponent implements OnChanges, OnDestroy {
   private readonly search$ = new Subject<SearchRequest>();
   private readonly sub: Subscription;
   private stockRefreshSub?: Subscription;
+  private blurTimer: ReturnType<typeof setTimeout> | null = null;
   private stockSeq = 0;
 
   constructor() {
@@ -545,6 +546,10 @@ export class VariantPickerComponent implements OnChanges, OnDestroy {
   ngOnDestroy(): void {
     this.sub.unsubscribe();
     this.stockRefreshSub?.unsubscribe();
+    if (this.blurTimer) {
+      clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
   }
 
   qty(v: string | null): string {
@@ -553,6 +558,10 @@ export class VariantPickerComponent implements OnChanges, OnDestroy {
   }
 
   onFocus(): void {
+    if (this.blurTimer) {
+      clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
     this.open.set(true);
     if (this.options().length === 0 && !this.loading()) {
       this.triggerSearch(this.query, 1, false);
@@ -560,10 +569,18 @@ export class VariantPickerComponent implements OnChanges, OnDestroy {
   }
 
   onBlur(): void {
-    setTimeout(() => this.open.set(false), 120);
+    if (this.blurTimer) clearTimeout(this.blurTimer);
+    this.blurTimer = setTimeout(() => {
+      this.open.set(false);
+      this.blurTimer = null;
+    }, 120);
   }
 
   onQueryChange(val: string): void {
+    if (this.blurTimer) {
+      clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
     this.ambiguousCount.set(0);
     this.activeIndex.set(-1);
     this.open.set(true);

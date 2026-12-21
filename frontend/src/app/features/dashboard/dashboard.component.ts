@@ -411,7 +411,7 @@ import { TenantService } from '../../core/tenant.service';
               } @else if (auditLogs().length === 0) {
                 <div class="erp-empty" data-testid="audit-empty"><p>{{ 'DASHBOARD.AUDIT_EMPTY' | translate }}</p></div>
               } @else {
-                <div class="mise-table-wrap">
+                <div class="desktop-only-table mise-table-wrap">
                   <table class="erp-table" data-testid="audit-table">
                     <thead>
                       <tr>
@@ -430,6 +430,20 @@ import { TenantService } from '../../core/tenant.service';
                       }
                     </tbody>
                   </table>
+                </div>
+
+                <div class="mobile-card-list" data-testid="audit-mobile-list">
+                  @for (log of auditLogs(); track log.id) {
+                    <div class="m-card">
+                      <div class="m-card-top">
+                        <div class="m-card-title mono">{{ log.action }}</div>
+                      </div>
+                      <div class="m-card-meta">
+                        <span>{{ log.actor_email || 'system' }}</span>
+                        <span class="tabular">{{ dateTime(log.created_at) }}</span>
+                      </div>
+                    </div>
+                  }
                 </div>
               }
             </section>
@@ -491,11 +505,12 @@ import { TenantService } from '../../core/tenant.service';
 
     .kpi-val {
       font-family: var(--font-body);
-      font-size: 28px;
-      line-height: 34px;
+      font-size: 26px;
+      line-height: 32px;
       font-weight: 600;
       color: var(--text-primary);
       letter-spacing: -0.02em;
+      overflow-wrap: anywhere;
     }
 
     .kpi-val.accent {
@@ -568,7 +583,7 @@ import { TenantService } from '../../core/tenant.service';
 
     .secondary-split {
       display: grid;
-      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
       gap: 16px;
       align-items: start;
     }
@@ -587,7 +602,7 @@ import { TenantService } from '../../core/tenant.service';
       flex-wrap: wrap;
     }
 
-    @media (max-width: 1023px) {
+    @media (max-width: 1279px) {
       .kpi-strip,
       .kpi-strip.kpi-three {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -596,6 +611,13 @@ import { TenantService } from '../../core/tenant.service';
       .main-split,
       .secondary-split {
         grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 1023px) {
+      .kpi-strip,
+      .kpi-strip.kpi-three {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
     }
 
@@ -616,8 +638,8 @@ import { TenantService } from '../../core/tenant.service';
       }
 
       .kpi-val {
-        font-size: 22px;
-        line-height: 28px;
+        font-size: clamp(16px, 4.4vw, 22px);
+        line-height: 24px;
       }
 
       .erp-header .erp-actions {
