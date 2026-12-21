@@ -1,4 +1,4 @@
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
@@ -9,7 +9,7 @@ use axum::{Json, Router};
 use mise_core::db::create_pool;
 use mise_core::AppConfig;
 use mise_modules::state::AppState;
-use mise_modules::{accounts, audit, catalog, inventory, profiles, purchasing, rbac, tenancy};
+use mise_modules::{accounts, audit, catalog, inventory, pos, profiles, purchasing, rbac, tenancy};
 use serde_json::{json, Value};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
@@ -33,7 +33,7 @@ async fn health(State(state): State<AppState>) -> Response {
             "service": "mise-rust-backend",
             "database": db_status,
             "odoo_dependency": false,
-            "version": "0.3.5",
+            "version": "0.4.0",
         })),
     )
         .into_response()
@@ -68,7 +68,7 @@ fn openapi_spec() -> Value {
         "openapi": "3.1.0",
         "info": {
             "title": "Mise ERP Core API (Rust)",
-            "version": "0.3.5",
+            "version": "0.4.0",
             "description": "Independent multi-tenant ERP/POS core built with Rust, Axum, Tokio, SQLx, and PostgreSQL 16. Zero Odoo runtime dependency."
         },
         "servers": [{ "url": "/" }],
@@ -150,7 +150,27 @@ fn openapi_spec() -> Value {
             "/api/v1/purchasing/purchase-orders/{id}/": { "get": {} },
             "/api/v1/purchasing/goods-receipts/": { "get": {}, "post": {} },
             "/api/v1/purchasing/goods-receipts/{id}/post/": { "post": {} },
-            "/api/v1/purchasing/price-history/": { "get": {} }
+            "/api/v1/purchasing/price-history/": { "get": {} },
+            "/api/v1/pos/registers/": { "get": { "summary": "List POS registers" }, "post": { "summary": "Create POS register" } },
+            "/api/v1/pos/catalog/": { "get": { "summary": "POS catalog search with live availability (no costs)" } },
+            "/api/v1/pos/shifts/": { "get": {} },
+            "/api/v1/pos/shifts/active/": { "get": {} },
+            "/api/v1/pos/shifts/open/": { "post": {} },
+            "/api/v1/pos/shifts/{id}/": { "get": {} },
+            "/api/v1/pos/shifts/{id}/close/": { "post": {} },
+            "/api/v1/pos/sales/": { "get": {}, "post": { "summary": "Create draft sale with reservations" } },
+            "/api/v1/pos/sales/by-key/{key}/": { "get": { "summary": "Reconcile sale by idempotency key" } },
+            "/api/v1/pos/sales/{id}/": { "get": {} },
+            "/api/v1/pos/sales/{id}/lines/": { "patch": {} },
+            "/api/v1/pos/sales/{id}/payments/": { "post": { "summary": "Add simulated cash/card payment" } },
+            "/api/v1/pos/sales/{id}/complete/": { "post": { "summary": "Atomically complete sale + FIFO issue + audit" } },
+            "/api/v1/pos/sales/{id}/cancel/": { "post": { "summary": "Cancel sale, release reservations & reverse partial payments" } },
+            "/api/v1/pos/sales/{id}/refund/": { "post": { "summary": "Create/complete refund against original FIFO allocations" } },
+            "/api/v1/pos/refunds/": { "get": {} },
+            "/api/v1/pos/refunds/{id}/": { "get": {} },
+            "/api/v1/pos/refunds/{id}/approve/": { "post": { "summary": "Approve pending refund (requires pos.refund.approve)" } },
+            "/api/v1/pos/refunds/{id}/reject/": { "post": {} },
+            "/api/v1/pos/analytics/": { "get": { "summary": "Branch POS analytics (finance.view_reports gated)" } }
         }
     })
 }
@@ -430,7 +450,31 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/purchasing/price-history/",
             get(purchasing::price_history_list),
-        );
+        )
+        // POS (Retail / Services / Hybrid — Sprint 04)
+        .route(
+            "/pos/registers/",
+            get(pos::registers_list).post(pos::registers_create),
+        )
+        .route("/pos/catalog/", get(pos::pos_catalog))
+        .route("/pos/shifts/", get(pos::shifts_list))
+        .route("/pos/shifts/active/", get(pos::shifts_active))
+        .route("/pos/shifts/open/", post(pos::shifts_open))
+        .route("/pos/shifts/{id}/", get(pos::shifts_get))
+        .route("/pos/shifts/{id}/close/", post(pos::shifts_close))
+        .route("/pos/sales/", get(pos::sales_list).post(pos::sales_create))
+        .route("/pos/sales/by-key/{key}/", get(pos::sales_by_key))
+        .route("/pos/sales/{id}/", get(pos::sales_get))
+        .route("/pos/sales/{id}/lines/", patch(pos::sales_lines_patch))
+        .route("/pos/sales/{id}/payments/", post(pos::sales_add_payment))
+        .route("/pos/sales/{id}/complete/", post(pos::sales_complete))
+        .route("/pos/sales/{id}/cancel/", post(pos::sales_cancel))
+        .route("/pos/sales/{id}/refund/", post(pos::sales_refund_create))
+        .route("/pos/refunds/", get(pos::refunds_list))
+        .route("/pos/refunds/{id}/", get(pos::refunds_get))
+        .route("/pos/refunds/{id}/approve/", post(pos::refunds_approve))
+        .route("/pos/refunds/{id}/reject/", post(pos::refunds_reject))
+        .route("/pos/analytics/", get(pos::analytics));
 
     Router::new()
         .nest("/api/v1", api)
