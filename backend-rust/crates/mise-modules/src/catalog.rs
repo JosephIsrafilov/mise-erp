@@ -2791,6 +2791,14 @@ pub async fn barcodes_create(
         .and_then(|v| v.as_str())
         .unwrap_or("ean13")
         .to_string();
+    if !matches!(
+        bc_type.as_str(),
+        "ean13" | "ean8" | "upc" | "code128" | "internal" | "qr"
+    ) {
+        return Err(AppError::BadRequest(format!(
+            "Invalid barcode_type '{bc_type}'. Allowed: ean13, ean8, upc, code128, internal, qr."
+        )));
+    }
     let is_primary = body
         .get("is_primary")
         .and_then(|v| v.as_bool())
