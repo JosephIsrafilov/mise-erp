@@ -46,12 +46,26 @@ const sampleVariants: VariantOption[] = [
 ];
 
 describe('format.ts (Decimal-safe locale formatter)', () => {
-  it('formats ru, az, and en currency values with exact separators', () => {
+  it('formats ru, az, and en currency values with exact separators and q2 half-away-from-zero rounding', () => {
     assert.equal(formatMoney('11995.84', 'ru'), '11\u00A0995,84\u00A0₼');
     assert.equal(formatMoney('11995.84', 'az'), '11\u00A0995,84\u00A0₼');
     assert.equal(formatMoney('11995.84', 'en'), '11,995.84\u00A0₼');
     assert.equal(formatMoney('-25.5', 'ru'), '−25,50\u00A0₼');
+    assert.equal(formatMoney('9.9999', 'ru'), '10,00\u00A0₼');
+    assert.equal(formatMoney('9.9999', 'az'), '10,00\u00A0₼');
+    assert.equal(formatMoney('9.9999', 'en'), '10.00\u00A0₼');
+    assert.equal(formatMoney('2.3450', 'ru'), '2,35\u00A0₼');
+    assert.equal(formatMoney('2.3450', 'az'), '2,35\u00A0₼');
+    assert.equal(formatMoney('2.3450', 'en'), '2.35\u00A0₼');
+    assert.equal(formatMoney('-0.0050', 'ru'), '−0,01\u00A0₼');
+    assert.equal(formatMoney('-0.0050', 'az'), '−0,01\u00A0₼');
+    assert.equal(formatMoney('-0.0050', 'en'), '−0.01\u00A0₼');
+    assert.equal(formatMoney('-0.0001', 'ru'), '0,00\u00A0₼');
+    assert.equal(formatMoney('-0.0001', 'az'), '0,00\u00A0₼');
+    assert.equal(formatMoney('-0.0001', 'en'), '0.00\u00A0₼');
     assert.equal(formatMoney(null, 'ru'), '—');
+    assert.equal(formatMoney(null, 'az'), '—');
+    assert.equal(formatMoney(null, 'en'), '—');
   });
 
   it('preserves fractional quantity precision up to 4 decimals without float drift', () => {

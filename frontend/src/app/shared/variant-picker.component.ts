@@ -19,15 +19,14 @@ import {
   Subscription,
   catchError,
   debounceTime,
-  forkJoin,
   map,
   of,
   switchMap,
 } from 'rxjs';
 
 import { ErpApiService } from '../core/erp-api.service';
-import { ProductDetail, ProductListItem, StockBalance } from '../core/erp.models';
-import { formatQty } from '../core/format';
+import { StockBalance, VariantSearchItem } from '../core/erp.models';
+import { compareDecimal, formatQty } from '../core/format';
 import { I18nService } from '../core/i18n.service';
 import {
   VariantOption,
@@ -60,10 +59,28 @@ interface SearchRequest {
               <span class="mono">{{ sel.sku }}</span>
               <span>· {{ sel.uomSymbol }}</span>
               @if (showStock && sel.trackInventory) {
-                <span class="vp-stock-pill tabular" [class.zero]="sel.availableQty === '0' || sel.availableQty === null">
-                  {{ 'PICKER.ON_HAND' | translate }}: {{ qty(sel.onHandQty) }} ·
-                  {{ 'PICKER.AVAILABLE' | translate }}: {{ qty(sel.availableQty) }}
-                </span>
+                @if (sel.stockStatus === 'error') {
+                  <span class="vp-stock-pill err" data-testid="variant-picker-stock-error">
+                    {{ 'PICKER.STOCK_ERROR' | translate }}
+                    <button
+                      type="button"
+                      class="vp-inline-retry"
+                      data-testid="variant-picker-stock-retry"
+                      (click)="retrySelectedStock()"
+                    >
+                      {{ 'COMMON.RETRY' | translate }}
+                    </button>
+                  </span>
+                } @else if (sel.stockStatus === 'zero') {
+                  <span class="vp-stock-pill zero tabular" data-testid="variant-picker-stock-zero">
+                    {{ 'PICKER.STOCK_ZERO' | translate }}
+                  </span>
+                } @else {
+                  <span class="vp-stock-pill tabular">
+                    {{ 'PICKER.ON_HAND' | translate }}: {{ qty(sel.onHandQty) }} ·
+                    {{ 'PICKER.AVAILABLE' | translate }}: {{ qty(sel.availableQty) }}
+                  </span>
+                }
               }
             </div>
           </div>
@@ -111,6 +128,20 @@ interface SearchRequest {
             data-testid="variant-picker-dropdown"
             (mousedown)="$event.preventDefault()"
           >
+            @if (stockError()) {
+              <div class="vp-hint vp-hint-err" data-testid="variant-picker-stock-banner">
+                <span>{{ 'PICKER.STOCK_ERROR' | translate }}</span>
+                <button
+                  type="button"
+                  class="vp-inline-retry"
+                  data-testid="variant-picker-stock-banner-retry"
+                  (click)="triggerSearch(query, 1, false)"
+                >
+                  {{ 'COMMON.RETRY' | translate }}
+                </button>
+              </div>
+            }
+
             @if (ambiguousCount() > 1) {
               <div class="vp-hint vp-hint-warn" data-testid="variant-picker-ambiguous">
                 {{ 'PICKER.AMBIGUOUS' | translate: { count: ambiguousCount() } }}
@@ -153,10 +184,16 @@ interface SearchRequest {
                   <div class="vp-opt-sub">
                     <span class="mono">{{ opt.sku }}</span>
                     @if (showStock && opt.trackInventory) {
-                      <span class="tabular" [class.text-warn]="opt.availableQty === '0' || opt.availableQty === null">
-                        {{ 'PICKER.ON_HAND' | translate }}: {{ qty(opt.onHandQty) }} ·
-                        {{ 'PICKER.AVAILABLE' | translate }}: {{ qty(opt.availableQty) }}
-                      </span>
+                      @if (opt.stockStatus === 'error') {
+                        <span class="text-danger">{{ 'PICKER.STOCK_ERROR' | translate }}</span>
+                      } @else if (opt.stockStatus === 'zero') {
+                        <span class="text-warn tabular">{{ 'PICKER.STOCK_ZERO' | translate }}</span>
+                      } @else {
+                        <span class="tabular" [class.text-warn]="opt.availableQty === '0'">
+                          {{ 'PICKER.ON_HAND' | translate }}: {{ qty(opt.onHandQty) }} ·
+                          {{ 'PICKER.AVAILABLE' | translate }}: {{ qty(opt.availableQty) }}
+                        </span>
+                      }
                     }
                   </div>
                 </button>
@@ -272,6 +309,34 @@ interface SearchRequest {
 
     .vp-stock-pill.zero {
       color: var(--accent-warm);
+    }
+
+    .vp-stock-pill.err {
+      color: var(--accent-danger);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .vp-inline-retry {
+      border: none;
+      background: transparent;
+      color: inherit;
+      text-decoration: underline;
+      font-weight: 600;
+      font-size: 12px;
+      padding: 0;
+      cursor: pointer;
+    }
+
+    .vp-hint-err {
+      background: #fef3f2;
+      color: var(--accent-danger);
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
     }
 
     .vp-clear-btn {
@@ -411,6 +476,7 @@ export class VariantPickerComponent implements OnChanges, OnDestroy {
   readonly loading = signal(false);
   readonly loadingMore = signal(false);
   readonly loadError = signal(false);
+  readonly stockError = signal(false);
   readonly hasMore = signal(false);
   readonly activeIndex = signal(-1);
   readonly ambiguousCount = signal(0);
@@ -420,6 +486,7 @@ export class VariantPickerComponent implements OnChanges, OnDestroy {
   private readonly search$ = new Subject<SearchRequest>();
   private readonly sub: Subscription;
   private stockRefreshSub?: Subscription;
+  private stockSeq = 0;
 
   constructor() {
     this.sub = this.search$
@@ -433,9 +500,11 @@ export class VariantPickerComponent implements OnChanges, OnDestroy {
           this.loading.set(false);
           this.loadingMore.set(false);
           this.loadError.set(true);
+          this.stockError.set(false);
           return;
         }
         this.loadError.set(false);
+        this.stockError.set(res.stockError);
         this.loading.set(false);
         this.loadingMore.set(false);
         this.currentPage = res.page;
@@ -563,24 +632,47 @@ export class VariantPickerComponent implements OnChanges, OnDestroy {
     }
   }
 
+  retrySelectedStock(): void {
+    const sel = this.selected();
+    if (sel) this.refreshSelectedStock(sel);
+  }
+
   private refreshSelectedStock(opt: VariantOption): void {
     this.stockRefreshSub?.unsubscribe();
     if (!this.warehouseId) return;
+    const seq = ++this.stockSeq;
+    const expectedWh = this.warehouseId;
     this.stockRefreshSub = this.erp
       .getBalances({
-        warehouse_id: this.warehouseId,
+        warehouse_id: expectedWh,
         location_type: 'main',
-        search: opt.sku,
+        variant_ids: opt.variantId,
         page_size: 20,
       })
       .pipe(catchError(() => of(null)))
       .subscribe((res) => {
-        if (!res || this.selected()?.variantId !== opt.variantId) return;
+        if (seq !== this.stockSeq || this.warehouseId !== expectedWh || this.selected()?.variantId !== opt.variantId) {
+          return;
+        }
+        if (!res) {
+          const errored: VariantOption = {
+            ...opt,
+            onHandQty: null,
+            availableQty: null,
+            stockStatus: 'error',
+          };
+          this.selected.set(errored);
+          this.variantSelected.emit(errored);
+          return;
+        }
         const match = res.results.find((b) => b.variant === opt.variantId);
+        const onHand = match ? match.on_hand_qty : '0';
+        const avail = match ? match.available_qty : '0';
         const updated: VariantOption = {
           ...opt,
-          onHandQty: match ? match.on_hand_qty : '0',
-          availableQty: match ? match.available_qty : '0',
+          onHandQty: onHand,
+          availableQty: avail,
+          stockStatus: compareDecimal(onHand, '0') === 0 ? 'zero' : 'ok',
         };
         this.selected.set(updated);
         this.variantSelected.emit(updated);
@@ -589,115 +681,109 @@ export class VariantPickerComponent implements OnChanges, OnDestroy {
 
   private executeSearch(req: SearchRequest) {
     if (!this.companyId) {
-      return of({ items: [] as VariantOption[], page: 1, hasMore: false, append: false, error: false });
+      return of({ items: [] as VariantOption[], page: 1, hasMore: false, append: false, error: false, stockError: false });
     }
+    const expectedWh = this.warehouseId;
     return this.erp
-      .getProducts({
+      .searchVariants({
         company_id: this.companyId,
-        branch_id: this.branchId || undefined,
         search: req.query.trim(),
-        is_archived: 'false',
         page: req.page,
-        page_size: 10,
+        page_size: 20,
       })
       .pipe(
-        switchMap((prodRes) => {
-          const products = prodRes.results;
-          const hasMore = Boolean(prodRes.next);
-          if (products.length === 0) {
-            return of({ items: [] as VariantOption[], page: req.page, hasMore: false, append: req.append, error: false });
+        switchMap((res) => {
+          const variants = res.results;
+          const hasMore = Boolean(res.next);
+          if (variants.length === 0) {
+            return of({ items: [] as VariantOption[], page: req.page, hasMore: false, append: req.append, error: false, stockError: false });
           }
-          const detailReqs = products.map((p) =>
-            p.variants_count > 1 || req.query.trim().length > 0
-              ? this.erp.getProduct(p.id, this.branchId || undefined).pipe(catchError(() => of(null)))
-              : of(null)
-          );
-          const balanceReqs =
-            this.showStock && this.warehouseId
-              ? products.map((p) =>
-                  p.track_inventory
-                    ? this.erp
-                        .getBalances({
-                          warehouse_id: this.warehouseId,
-                          location_type: 'main',
-                          search: p.sku,
-                          page_size: 50,
-                        })
-                        .pipe(catchError(() => of(null)))
-                    : of(null)
-                )
-              : products.map(() => of(null));
-
-          return forkJoin({
-            details: forkJoin(detailReqs),
-            balances: forkJoin(balanceReqs),
-          }).pipe(
-            map(({ details, balances }) => {
-              const balByVariant = new Map<string, StockBalance>();
-              for (const bRes of balances) {
-                if (!bRes) continue;
+          const trackedIds = variants.filter((v) => v.track_inventory).map((v) => v.id);
+          if (!this.showStock || !expectedWh || trackedIds.length === 0) {
+            const items = variants.map((v: VariantSearchItem): VariantOption => ({
+              variantId: v.id,
+              productId: v.product,
+              productName: v.product_name,
+              variantName: v.variant_name,
+              sku: v.sku,
+              barcodes: v.barcodes,
+              uomSymbol: v.uom_symbol,
+              trackInventory: v.track_inventory,
+              onHandQty: null,
+              availableQty: null,
+              stockStatus: v.track_inventory ? 'no_warehouse' : 'not_tracked',
+            }));
+            return of({ items, page: req.page, hasMore, append: req.append, error: false, stockError: false });
+          }
+          // Exactly ONE batched balance request per page using explicit variant_ids.
+          return this.erp
+            .getBalances({
+              warehouse_id: expectedWh,
+              location_type: 'main',
+              variant_ids: trackedIds.join(','),
+              page_size: 100,
+            })
+            .pipe(
+              map((bRes) => {
+                const balByVariant = new Map<string, StockBalance>();
                 for (const b of bRes.results) {
                   balByVariant.set(b.variant, b);
                 }
-              }
-              const items: VariantOption[] = [];
-              const qLower = req.query.trim().toLowerCase();
-              products.forEach((p: ProductListItem, idx: number) => {
-                const d: ProductDetail | null = details[idx];
-                if (d && d.variants.length > 0) {
-                  for (const v of d.variants) {
-                    if (v.is_archived || !v.is_active) continue;
-                    const bal = balByVariant.get(v.id);
-                    const vBarcodes = v.barcodes.map((bc) => bc.code);
-                    const allBarcodes = Array.from(
-                      new Set([...vBarcodes, ...(d.barcodes.filter((bc) => bc.variant === v.id || bc.variant === null).map((bc) => bc.code))])
-                    );
-                    if (
-                      d.variants.length > 1 &&
-                      qLower &&
-                      !v.sku.toLowerCase().includes(qLower) &&
-                      !v.name.toLowerCase().includes(qLower) &&
-                      !allBarcodes.some((bc) => bc.toLowerCase().includes(qLower)) &&
-                      !p.name.toLowerCase().includes(qLower) &&
-                      !p.sku.toLowerCase().includes(qLower)
-                    ) {
-                      continue;
-                    }
-                    items.push({
+                const items = variants.map((v: VariantSearchItem): VariantOption => {
+                  if (!v.track_inventory) {
+                    return {
                       variantId: v.id,
-                      productId: p.id,
-                      productName: p.name,
-                      variantName: v.name,
+                      productId: v.product,
+                      productName: v.product_name,
+                      variantName: v.variant_name,
                       sku: v.sku,
-                      barcodes: allBarcodes,
-                      uomSymbol: p.base_uom_symbol,
-                      trackInventory: p.track_inventory,
-                      onHandQty: p.track_inventory ? (bal ? bal.on_hand_qty : this.warehouseId ? '0' : null) : null,
-                      availableQty: p.track_inventory ? (bal ? bal.available_qty : this.warehouseId ? '0' : null) : null,
-                    });
+                      barcodes: v.barcodes,
+                      uomSymbol: v.uom_symbol,
+                      trackInventory: false,
+                      onHandQty: null,
+                      availableQty: null,
+                      stockStatus: 'not_tracked',
+                    };
                   }
-                } else if (p.default_variant_id) {
-                  const bal = balByVariant.get(p.default_variant_id);
-                  items.push({
-                    variantId: p.default_variant_id,
-                    productId: p.id,
-                    productName: p.name,
-                    variantName: p.name,
-                    sku: p.sku,
-                    barcodes: p.primary_barcode ? [p.primary_barcode] : [],
-                    uomSymbol: p.base_uom_symbol,
-                    trackInventory: p.track_inventory,
-                    onHandQty: p.track_inventory ? (bal ? bal.on_hand_qty : this.warehouseId ? '0' : p.stock_on_hand) : null,
-                    availableQty: p.track_inventory ? (bal ? bal.available_qty : this.warehouseId ? '0' : p.stock_available) : null,
-                  });
-                }
-              });
-              return { items, page: req.page, hasMore, append: req.append, error: false };
-            })
-          );
+                  const bal = balByVariant.get(v.id);
+                  const onHand = bal ? bal.on_hand_qty : '0';
+                  const avail = bal ? bal.available_qty : '0';
+                  return {
+                    variantId: v.id,
+                    productId: v.product,
+                    productName: v.product_name,
+                    variantName: v.variant_name,
+                    sku: v.sku,
+                    barcodes: v.barcodes,
+                    uomSymbol: v.uom_symbol,
+                    trackInventory: true,
+                    onHandQty: onHand,
+                    availableQty: avail,
+                    stockStatus: compareDecimal(onHand, '0') === 0 ? 'zero' : 'ok',
+                  };
+                });
+                return { items, page: req.page, hasMore, append: req.append, error: false, stockError: false };
+              }),
+              catchError(() => {
+                const items = variants.map((v: VariantSearchItem): VariantOption => ({
+                  variantId: v.id,
+                  productId: v.product,
+                  productName: v.product_name,
+                  variantName: v.variant_name,
+                  sku: v.sku,
+                  barcodes: v.barcodes,
+                  uomSymbol: v.uom_symbol,
+                  trackInventory: v.track_inventory,
+                  onHandQty: null,
+                  availableQty: null,
+                  stockStatus: v.track_inventory ? 'error' : 'not_tracked',
+                }));
+                return of({ items, page: req.page, hasMore, append: req.append, error: false, stockError: true });
+              })
+            );
         }),
         catchError(() =>
-          of({ items: [] as VariantOption[], page: req.page, hasMore: false, append: req.append, error: true })
+          of({ items: [] as VariantOption[], page: req.page, hasMore: false, append: req.append, error: true, stockError: false })
         )
       );
   }

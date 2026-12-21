@@ -1,6 +1,6 @@
 import { Component, HostListener, OnDestroy, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { LucidePlus, LucideSearch, LucideTriangleAlert, LucideX } from '@lucide/angular';
 import { TranslatePipe, TranslateService } from '@ngx-translate/core';
 import { Observable, catchError, of } from 'rxjs';
@@ -44,6 +44,7 @@ interface PendingConfirm {
   standalone: true,
   imports: [
     FormsModule,
+    RouterLink,
     TranslatePipe,
     LucidePlus,
     LucideSearch,
@@ -429,6 +430,19 @@ interface PendingConfirm {
             }
 
             @if (tab() === 'transfers') {
+              @if (companyWarehouses().length < 2) {
+                <div class="mise-alert mise-alert-warm" role="status" data-testid="trf-single-wh-notice">
+                  <div class="mise-alert-body">
+                    <svg lucideTriangleAlert [size]="16" style="flex-shrink:0;margin-top:1px"></svg>
+                    <span>{{ 'INV.SINGLE_WH_NOTICE' | translate }}</span>
+                  </div>
+                  @if (tenant.hasPermission('admin.settings')) {
+                    <a routerLink="/organization" class="mise-btn mise-btn-secondary erp-btn-sm" (click)="closeDrawer()">
+                      {{ 'INV.SINGLE_WH_LINK' | translate }}
+                    </a>
+                  }
+                </div>
+              } @else {
               <div class="erp-form-grid">
                 <div>
                   <label class="mise-label" for="trf-src">{{ 'INV.FIELD_SOURCE_WH' | translate }}</label>
@@ -500,6 +514,7 @@ interface PendingConfirm {
                   <input id="trf-notes" class="mise-input" [(ngModel)]="trfForm.notes" data-testid="trf-notes" />
                 </div>
               </div>
+              }
             } @else if (tab() === 'adjustments') {
               <div class="erp-form-grid">
                 <div>
@@ -604,7 +619,13 @@ interface PendingConfirm {
 
           <div class="erp-drawer-foot">
             <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" (click)="closeDrawer()">{{ 'COMMON.CANCEL' | translate }}</button>
-            <button type="button" class="mise-btn mise-btn-primary erp-btn-sm" [disabled]="submitting()" (click)="saveDoc()" data-testid="ops-save-btn">
+            <button
+              type="button"
+              class="mise-btn mise-btn-primary erp-btn-sm"
+              [disabled]="submitting() || (tab() === 'transfers' && companyWarehouses().length < 2)"
+              (click)="saveDoc()"
+              data-testid="ops-save-btn"
+            >
               {{ 'COMMON.SAVE' | translate }}
             </button>
           </div>
@@ -687,7 +708,7 @@ export class InventoryOpsComponent implements OnDestroy {
       const whId = branch.warehouses[0]?.id ?? '';
       const otherWh = this.companyWarehouses().find((w) => w.id !== whId)?.id ?? '';
       this.trfForm.source_warehouse = whId;
-      this.trfForm.dest_warehouse = otherWh || whId;
+      this.trfForm.dest_warehouse = otherWh;
       this.adjForm.warehouse = whId;
       this.cntForm.warehouse = whId;
       this.selectedVariant.set(null);
@@ -823,13 +844,21 @@ export class InventoryOpsComponent implements OnDestroy {
 
     let req: Observable<unknown>;
     if (this.tab() === 'transfers') {
+      if (this.companyWarehouses().length < 2) {
+        errs['dest_warehouse'] = this.translate.instant('INV.SINGLE_WH_NOTICE');
+        this.fieldErrors.set(errs);
+        return;
+      }
       const qtyNorm = String(this.trfForm.qty).trim().replace(',', '.');
-      if (this.trfForm.source_warehouse === this.trfForm.dest_warehouse) {
+      if (opt && opt.trackInventory && opt.stockStatus === 'error') {
+        errs['variant'] = this.translate.instant('INV.STOCK_CHECK_REQUIRED');
+      }
+      if (!this.trfForm.dest_warehouse || this.trfForm.source_warehouse === this.trfForm.dest_warehouse) {
         errs['dest_warehouse'] = l === 'az' ? 'Fərqli anbarlar seçin.' : l === 'en' ? 'Select different warehouses.' : 'Выберите разные склады отправления и назначения.';
       }
       if (!qtyNorm || compareDecimal(qtyNorm, '0') <= 0) {
         errs['qty'] = l === 'az' ? 'Sıfırdan böyük miqdar daxil edin.' : l === 'en' ? 'Enter a quantity greater than zero.' : 'Введите количество больше нуля.';
-      } else if (opt && opt.trackInventory && opt.availableQty !== null && compareDecimal(qtyNorm, opt.availableQty) > 0) {
+      } else if (opt && opt.trackInventory && opt.stockStatus !== 'error' && opt.availableQty !== null && compareDecimal(qtyNorm, opt.availableQty) > 0) {
         errs['qty'] = l === 'az'
           ? `Miqdar əlçatan qalıqdan çoxdur (${formatQty(opt.availableQty, l)}).`
           : l === 'en'
@@ -849,6 +878,9 @@ export class InventoryOpsComponent implements OnDestroy {
       });
     } else if (this.tab() === 'adjustments') {
       const qtyNorm = String(this.adjForm.qty).trim().replace(',', '.');
+      if (opt && opt.trackInventory && opt.stockStatus === 'error') {
+        errs['variant'] = this.translate.instant('INV.STOCK_CHECK_REQUIRED');
+      }
       if (!qtyNorm || compareDecimal(qtyNorm, '0') <= 0) {
         errs['qty'] = l === 'az' ? 'Sıfırdan böyük miqdar daxil edin.' : l === 'en' ? 'Enter a quantity greater than zero.' : 'Введите количество больше нуля.';
       }

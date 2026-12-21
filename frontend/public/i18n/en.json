@@ -169,6 +169,8 @@
     "AUDIT_ACTION": "Event",
     "AUDIT_ACTOR": "Actor",
     "AUDIT_TIME": "Time",
+    "AUDIT_EMPTY": "No activity recorded for this branch yet.",
+    "AUDIT_ERROR": "Could not load the activity log.",
     "CONFIGURE_PROFILE": "Business profile",
     "NEW_TRANSFER": "Transfer",
     "VIEW_BALANCES": "Balances",
@@ -182,7 +184,9 @@
     "AVAILABLE": "Available",
     "CHANGE": "Change item",
     "LOAD_MORE": "Load more",
-    "REQUIRED": "Select a product and variant from the list."
+    "REQUIRED": "Select a product and variant from the list.",
+    "STOCK_ERROR": "Could not load stock",
+    "STOCK_ZERO": "On hand: 0 · Available: 0"
   },
   "CONFIRM": {
     "POST_TRANSFER_TITLE": "Post this transfer?",
@@ -334,6 +338,9 @@
     "ERR_QTY_POS": "Enter a quantity greater than zero.",
     "ERR_COUNT_NEG": "Counted quantity cannot be negative.",
     "COUNT_HINT": "Zero and quantities above book balance are allowed.",
+    "SINGLE_WH_NOTICE": "At least two warehouses in the company are required to create a transfer. Only one warehouse is available.",
+    "SINGLE_WH_LINK": "Open branches & warehouses",
+    "STOCK_CHECK_REQUIRED": "Verify stock for the selected warehouse first.",
     "REBUILD_OK": "Balances rebuilt: {{count}}",
     "TAB_BALANCES": "Balances",
     "TAB_BATCHES": "Batches",

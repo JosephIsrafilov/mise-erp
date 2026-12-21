@@ -38,9 +38,29 @@ export function localeSeparators(lang: LangCode): { group: string; decimal: stri
   return { group: '\u00A0', decimal: ',' };
 }
 
+function roundDecimalString(absDecimal: string, decimals: number): string {
+  const [intRaw, fracRaw = ''] = absDecimal.split('.');
+  const cleanInt = intRaw.replace(/^0+(?=\d)/, '') || '0';
+  if (decimals <= 0) {
+    const first = fracRaw[0] ?? '0';
+    return first >= '5' ? String(BigInt(cleanInt) + 1n) : cleanInt;
+  }
+  const digits = cleanInt + fracRaw.padEnd(decimals + 1, '0');
+  const keep = digits.slice(0, cleanInt.length + decimals);
+  const next = digits[cleanInt.length + decimals] ?? '0';
+  let scaled = BigInt(keep);
+  if (next >= '5') {
+    scaled += 1n;
+  }
+  const factor = 10n ** BigInt(decimals);
+  const outInt = scaled / factor;
+  const outFrac = String(scaled % factor).padStart(decimals, '0');
+  return `${outInt}.${outFrac}`;
+}
+
 /**
- * Formats a Decimal-like string as currency without floating-point rounding drift.
- * Example (ru): "11995.84" -> "11\u00A0995,84\u00A0₼"
+ * Formats a Decimal-like string as currency using exact BigInt half-away-from-zero rounding
+ * matching Rust backend `q2` (`9.9999 -> 10.00`, `2.3450 -> 2.35`, `-0.0050 -> -0.01`, `-0.0001 -> 0.00`).
  */
 export function formatMoney(
   raw: string | number | null | undefined,
@@ -52,11 +72,11 @@ export function formatMoney(
   if (!s) return '—';
   const neg = s.startsWith('-');
   const abs = neg ? s.slice(1) : s;
-  const [intPart, fracRaw = ''] = abs.split('.');
-  const padded = fracRaw.padEnd(decimals, '0');
-  const frac = decimals > 0 ? padded.slice(0, decimals) : '';
+  const rounded = roundDecimalString(abs, decimals);
+  const isZero = /^0+(\.0+)?$/.test(rounded);
+  const [intPart, frac = ''] = rounded.split('.');
   const { group, decimal } = localeSeparators(lang);
-  const sign = neg ? '−' : '';
+  const sign = neg && !isZero ? '−' : '';
   const num = frac ? `${groupDigits(intPart, group)}${decimal}${frac}` : groupDigits(intPart, group);
   return currencySymbol ? `${sign}${num}\u00A0${currencySymbol}` : `${sign}${num}`;
 }

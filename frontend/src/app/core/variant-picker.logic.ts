@@ -1,3 +1,5 @@
+export type VariantStockStatus = 'ok' | 'zero' | 'error' | 'not_tracked' | 'no_warehouse';
+
 export interface VariantOption {
   variantId: string;
   productId: string;
@@ -9,6 +11,7 @@ export interface VariantOption {
   trackInventory: boolean;
   onHandQty: string | null;
   availableQty: string | null;
+  stockStatus?: VariantStockStatus;
 }
 
 export type EnterResolution =

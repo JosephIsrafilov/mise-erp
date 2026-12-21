@@ -169,6 +169,8 @@
     "AUDIT_ACTION": "Hadisə",
     "AUDIT_ACTOR": "Müəllif",
     "AUDIT_TIME": "Vaxt",
+    "AUDIT_EMPTY": "Seçilmiş filial üzrə hələ hadisə yoxdur.",
+    "AUDIT_ERROR": "Hadisə jurnalı yüklənmədi.",
     "CONFIGURE_PROFILE": "Biznes profili",
     "NEW_TRANSFER": "Transfer",
     "VIEW_BALANCES": "Qalıqlar",
@@ -182,7 +184,9 @@
     "AVAILABLE": "Əlçatan",
     "CHANGE": "Mövqeni dəyiş",
     "LOAD_MORE": "Daha çox göstər",
-    "REQUIRED": "Siyahıdan mal və variant seçin."
+    "REQUIRED": "Siyahıdan mal və variant seçin.",
+    "STOCK_ERROR": "Qalıq yüklənmədi",
+    "STOCK_ZERO": "Mövcud: 0 · Əlçatan: 0"
   },
   "CONFIRM": {
     "POST_TRANSFER_TITLE": "Transfer keçirilsin?",
@@ -334,6 +338,9 @@
     "ERR_QTY_POS": "Sıfırdan böyük miqdar daxil edin.",
     "ERR_COUNT_NEG": "Faktiki miqdar mənfi ola bilməz.",
     "COUNT_HINT": "Sıfır və uçotdan artıq miqdar qəbul edilir.",
+    "SINGLE_WH_NOTICE": "Transfer üçün şirkətdə ən azı iki anbar olmalıdır. Hazırda yalnız bir anbar mövcuddur.",
+    "SINGLE_WH_LINK": "Anbar və filialları aç",
+    "STOCK_CHECK_REQUIRED": "Əvvəlcə seçilmiş anbar üzrə qalığı yoxlayın.",
     "REBUILD_OK": "Qalıqlar yenidən hesablandı: {{count}}",
     "TAB_BALANCES": "Qalıqlar",
     "TAB_BATCHES": "Partiyalar",

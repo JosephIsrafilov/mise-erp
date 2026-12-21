@@ -391,34 +391,47 @@ import { TenantService } from '../../core/tenant.service';
             </section>
           }
 
-          @if (tenant.hasPermission('audit.view') && auditLogs().length > 0) {
-            <section class="erp-panel">
+          @if (tenant.hasPermission('audit.view')) {
+            <section class="erp-panel" data-testid="audit-panel">
               <div class="panel-head">
                 <h2>
                   <svg lucideClock [size]="16"></svg>
                   {{ 'DASHBOARD.AUDIT_TITLE' | translate }}
                 </h2>
               </div>
-              <div class="mise-table-wrap">
-                <table class="erp-table">
-                  <thead>
-                    <tr>
-                      <th>{{ 'DASHBOARD.AUDIT_ACTION' | translate }}</th>
-                      <th>{{ 'DASHBOARD.AUDIT_ACTOR' | translate }}</th>
-                      <th class="num">{{ 'DASHBOARD.AUDIT_TIME' | translate }}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (log of auditLogs(); track log.id) {
+              @if (auditState() === 'loading') {
+                <div class="erp-empty" data-testid="audit-loading"><p>{{ 'COMMON.LOADING' | translate }}</p></div>
+              } @else if (auditState() === 'error') {
+                <div class="erp-empty" data-testid="audit-error">
+                  <p>{{ 'DASHBOARD.AUDIT_ERROR' | translate }}</p>
+                  <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" data-testid="audit-retry-btn" (click)="reloadAudit()">
+                    {{ 'COMMON.RETRY' | translate }}
+                  </button>
+                </div>
+              } @else if (auditLogs().length === 0) {
+                <div class="erp-empty" data-testid="audit-empty"><p>{{ 'DASHBOARD.AUDIT_EMPTY' | translate }}</p></div>
+              } @else {
+                <div class="mise-table-wrap">
+                  <table class="erp-table" data-testid="audit-table">
+                    <thead>
                       <tr>
-                        <td class="mono">{{ log.action }}</td>
-                        <td class="text-muted">{{ log.actor_email || 'system' }}</td>
-                        <td class="num text-muted">{{ dateTime(log.created_at) }}</td>
+                        <th>{{ 'DASHBOARD.AUDIT_ACTION' | translate }}</th>
+                        <th>{{ 'DASHBOARD.AUDIT_ACTOR' | translate }}</th>
+                        <th class="num">{{ 'DASHBOARD.AUDIT_TIME' | translate }}</th>
                       </tr>
-                    }
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      @for (log of auditLogs(); track log.id) {
+                        <tr>
+                          <td class="mono">{{ log.action }}</td>
+                          <td class="text-muted">{{ log.actor_email || 'system' }}</td>
+                          <td class="num text-muted">{{ dateTime(log.created_at) }}</td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              }
             </section>
           }
         </div>
@@ -628,6 +641,7 @@ export class DashboardComponent implements OnDestroy {
   readonly errorMsg = signal('');
   readonly summary = signal<DashboardSummary | null>(null);
   readonly auditLogs = signal<AuditLogItem[]>([]);
+  readonly auditState = signal<'loading' | 'ready' | 'error'>('loading');
   readonly updatedAt = signal<Date | null>(null);
 
   private readonly trigger$ = new Subject<{ branchId: string; version: number }>();
@@ -671,20 +685,36 @@ export class DashboardComponent implements OnDestroy {
       this.trigger$.next({ branchId: branch.id, version });
 
       if (this.tenant.hasPermission('audit.view')) {
-        const expectedBranchId = branch.id;
-        this.api.getAuditLogs(branch.id, 6).subscribe({
-          next: (logs) => {
-            if (this.tenant.activeBranch()?.id === expectedBranchId) {
-              this.auditLogs.set(logs);
-            }
-          },
-          error: () => {
-            if (this.tenant.activeBranch()?.id === expectedBranchId) {
-              this.auditLogs.set([]);
-            }
-          },
-        });
+        this.loadAuditForBranch(branch.id);
+      } else {
+        this.auditLogs.set([]);
+        this.auditState.set('ready');
       }
+    });
+  }
+
+  reloadAudit(): void {
+    const branch = this.tenant.activeBranch();
+    if (branch && this.tenant.hasPermission('audit.view')) {
+      this.loadAuditForBranch(branch.id);
+    }
+  }
+
+  private loadAuditForBranch(expectedBranchId: string): void {
+    this.auditState.set('loading');
+    this.api.getAuditLogs(expectedBranchId, 6).subscribe({
+      next: (logs) => {
+        if (this.tenant.activeBranch()?.id === expectedBranchId) {
+          this.auditLogs.set(logs);
+          this.auditState.set('ready');
+        }
+      },
+      error: () => {
+        if (this.tenant.activeBranch()?.id === expectedBranchId) {
+          this.auditLogs.set([]);
+          this.auditState.set('error');
+        }
+      },
     });
   }
 

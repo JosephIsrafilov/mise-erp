@@ -1,5 +1,17 @@
 import { LocalizedText } from './models';
 
+export interface VariantSearchItem {
+  id: string;
+  product: string;
+  product_name: string;
+  product_sku: string;
+  variant_name: string;
+  sku: string;
+  barcodes: string[];
+  uom_symbol: string;
+  track_inventory: boolean;
+}
+
 export interface PaginatedResponse<T> {
   count: number;
   next: string | null;
