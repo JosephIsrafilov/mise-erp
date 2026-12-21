@@ -843,12 +843,12 @@ export class InventoryOpsComponent implements OnDestroy {
     });
   }
 
-  reload(): void {
+  reload(preserveError = false): void {
     const branch = this.tenant.activeBranch();
     const company = this.tenant.activeCompany();
     if (!branch || !company) return;
     const seq = ++this.reqSeq;
-    this.errorMsg.set('');
+    if (!preserveError) this.errorMsg.set('');
 
     this.erp
       .getMovements({ branch_id: branch.id, movement_type: this.movType, search: this.search, page_size: 40 })
@@ -1082,7 +1082,7 @@ export class InventoryOpsComponent implements OnDestroy {
             .join(', ');
           const baseMsg = this.translate.instant('INV.COUNT_STALE');
           this.errorMsg.set(summary ? `${baseMsg} (${summary})` : baseMsg);
-          this.reload();
+          this.reload(true);
           return;
         }
         this.errorMsg.set(parseApiError(err, 'Ошибка проведения операции.', 'Нет связи с сервером.').message);
