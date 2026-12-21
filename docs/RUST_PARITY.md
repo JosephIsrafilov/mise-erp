@@ -1,4 +1,6 @@
-# Mise `/api/v1/` Parity Matrix (Django Reference vs Rust Target)
+# Mise `/api/v1/` Parity Matrix (Historical Reference — Pre-03.5)
+
+> **Historical note (Sprint 03.5):** Django was retired from the active repository at `797dc16` / PR #1 `6ca46a3`. Mise now runs exclusively on Rust (`backend-rust/`). Active contract tests live in [scripts/test_api_contract_rust.py](../scripts/test_api_contract_rust.py) and `backend-rust/crates/mise-modules/tests/`. See [SPRINT_03_5_RESULTS.md](SPRINT_03_5_RESULTS.md) for the intentional `0004` inventory-count snapshot contract change.
 
 **Baseline commit:** `29f0b77` (`main`, Django `5.2.20`, DRF `3.18.2`, PostgreSQL `16.16`, API `v0.3.0`)  
 **Note:** Section B contract fixes are applied first in Django so both servers implement the exact same corrected semantics.
