@@ -1,0 +1,12 @@
+# Documented, strictly scoped ignores for OPTIONAL SQLx drivers that are NOT compiled.
+# Mise uses PostgreSQL only (`sqlx` has `default-features = false`, `postgres` enabled;
+# `sqlite` and `mysql` features are disabled). CI asserts via `cargo tree` that neither
+# `libsqlite3-sys` nor `rsa` appears in the active build graph.
+
+[advisories]
+ignore = [
+    # Transitive via disabled optional `sqlx-sqlite` (not compiled into Mise binaries).
+    "RUSTSEC-2026-0459",
+    # Transitive via disabled optional `sqlx-mysql` (not compiled into Mise binaries).
+    "RUSTSEC-2023-0071",
+]

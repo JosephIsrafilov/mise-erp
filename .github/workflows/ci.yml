@@ -66,7 +66,10 @@ jobs:
         run: cargo fmt --check
 
       - name: Lint (cargo clippy -- -D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          test -z "$(cargo tree -i libsqlite3-sys --edges normal 2>/dev/null)" || { echo "libsqlite3-sys became active!"; exit 1; }
+          test -z "$(cargo tree -i rsa --edges normal 2>/dev/null)" || { echo "rsa became active!"; exit 1; }
 
       - name: Unit & PostgreSQL integration tests (cargo test --workspace)
         run: |
