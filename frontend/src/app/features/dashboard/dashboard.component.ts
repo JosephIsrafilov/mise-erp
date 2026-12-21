@@ -13,7 +13,7 @@ import {
   LucideWarehouse,
 } from '@lucide/angular';
 import { TranslatePipe } from '@ngx-translate/core';
-import { Subject, catchError, of, switchMap } from 'rxjs';
+import { Subject, catchError, interval, of, switchMap } from 'rxjs';
 
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
@@ -734,16 +734,15 @@ export class DashboardComponent {
   readonly period = signal<'today' | 'week' | 'month' | 'all'>('today');
   readonly isStale = signal(false);
 
-  private readonly trigger$ = new Subject<{ branchId: string; version: number; silent: boolean; period: string }>();
-  private readonly sub: Subscription;
-  private pollTimer: ReturnType<typeof setInterval>;
+  private readonly trigger$ = new Subject<{ branchId: string; version: number; sessionVer: number; silent: boolean; period: string }>();
 
   constructor() {
     this.trigger$
       .pipe(
-        switchMap(({ branchId, version, silent, period }) =>
+        switchMap(({ branchId, version, sessionVer, silent, period }) =>
           this.api.getDashboardSummary(branchId, period).pipe(
-            catchError(() => of({ __err: true as const, branchId, version, silent }))
+            switchMap((data) => of({ __ok: true as const, data, sessionVer })),
+            catchError(() => of({ __err: true as const, branchId, version, sessionVer, silent }))
           )
         ),
         takeUntilDestroyed(this.destroyRef)
@@ -765,22 +764,38 @@ export class DashboardComponent {
         if (res.data.branch.id !== activeId) return;
         this.errorMsg.set('');
         this.isStale.set(false);
-        this.summary.set(res);
+        this.summary.set(res.data);
         this.updatedAt.set(new Date());
         this.loading.set(false);
       });
 
-    this.pollTimer = setInterval(() => {
-      const branch = this.tenant.activeBranch();
-      if (!branch || this.loading()) return;
-      this.trigger$.next({ branchId: branch.id, version: this.tenant.scopeVersion(), silent: true, period: this.period() });
-    }, 5000);
+    interval(5000)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        if (!this.auth.isAuthenticated()) return;
+        const branch = this.tenant.activeBranch();
+        if (!branch || this.loading()) return;
+        this.trigger$.next({
+          branchId: branch.id,
+          version: this.tenant.scopeVersion(),
+          sessionVer: this.auth.sessionVersion(),
+          silent: true,
+          period: this.period(),
+        });
+      });
 
     effect(() => {
       const branch = this.tenant.activeBranch();
       const version = this.tenant.scopeVersion();
+      const sessionVer = this.auth.sessionVersion();
       const p = this.period();
-      if (!branch) return;
+      if (!branch) {
+        this.summary.set(null);
+        this.auditLogs.set([]);
+        this.updatedAt.set(null);
+        this.loading.set(false);
+        return;
+      }
       // Clear stale branch data immediately before loading the newly selected branch.
       this.summary.set(null);
       this.auditLogs.set([]);
@@ -788,7 +803,7 @@ export class DashboardComponent {
       this.errorMsg.set('');
       this.isStale.set(false);
       this.loading.set(true);
-      this.trigger$.next({ branchId: branch.id, version, silent: false, period: p });
+      this.trigger$.next({ branchId: branch.id, version, sessionVer, silent: false, period: p });
 
       if (this.tenant.hasPermission('audit.view')) {
         this.loadAuditForBranch(branch.id, sessionVer);
@@ -817,25 +832,29 @@ export class DashboardComponent {
 
   private loadAuditForBranch(expectedBranchId: string, expectedSessionVer: number): void {
     this.auditState.set('loading');
-    this.api.getAuditLogs(expectedBranchId, 6).subscribe({
-      next: (logs) => {
-        if (this.tenant.activeBranch()?.id === expectedBranchId) {
-          this.auditLogs.set(logs);
-          this.auditState.set('ready');
-        }
-      },
-      error: () => {
-        if (this.tenant.activeBranch()?.id === expectedBranchId) {
-          this.auditLogs.set([]);
-          this.auditState.set('error');
-        }
-      },
-    });
-  }
-
-  ngOnDestroy(): void {
-    clearInterval(this.pollTimer);
-    this.sub.unsubscribe();
+    this.api
+      .getAuditLogs(expectedBranchId, 6)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (logs) => {
+          if (
+            this.auth.sessionVersion() === expectedSessionVer &&
+            this.tenant.activeBranch()?.id === expectedBranchId
+          ) {
+            this.auditLogs.set(logs);
+            this.auditState.set('ready');
+          }
+        },
+        error: () => {
+          if (
+            this.auth.sessionVersion() === expectedSessionVer &&
+            this.tenant.activeBranch()?.id === expectedBranchId
+          ) {
+            this.auditLogs.set([]);
+            this.auditState.set('error');
+          }
+        },
+      });
   }
 
   reload(): void {
@@ -843,7 +862,13 @@ export class DashboardComponent {
     if (!branch) return;
     this.errorMsg.set('');
     this.loading.set(true);
-    this.trigger$.next({ branchId: branch.id, version: this.tenant.scopeVersion(), silent: false, period: this.period() });
+    this.trigger$.next({
+      branchId: branch.id,
+      version: this.tenant.scopeVersion(),
+      sessionVer: this.auth.sessionVersion(),
+      silent: false,
+      period: this.period(),
+    });
   }
 
   money(v: string | null | undefined): string {
