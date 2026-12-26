@@ -1,0 +1,18 @@
+{
+  "name": "Mise Terminal",
+  "short_name": "Mise",
+  "description": "Fast mobile-first POS, waiter terminal, and kitchen display for restaurants, cafés, retail & services.",
+  "start_url": "/terminal",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0B1120",
+  "theme_color": "#0E7C66",
+  "icons": [
+    {
+      "src": "/icons/mise-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -81,9 +81,22 @@ import { TenantService } from '../../core/tenant.service';
             </select>
           }
           @if (tenant.hasPermission('pos.sell')) {
-            <a routerLink="/pos" class="mise-btn mise-btn-primary erp-btn-sm" data-testid="dash-open-pos-btn">
+            <a routerLink="/terminal" class="mise-btn mise-btn-primary erp-btn-sm" data-testid="dash-open-terminal-btn">
+              {{ 'NAV.TERMINAL' | translate }}
+            </a>
+            <a routerLink="/pos" class="mise-btn mise-btn-secondary erp-btn-sm" data-testid="dash-open-pos-btn">
               <svg lucideShoppingBag [size]="15"></svg>
               {{ 'DASHBOARD.OPEN_POS_BTN' | translate }}
+            </a>
+          }
+          @if (tenant.hasPermission('kitchen.view') || tenant.hasPermission('kitchen.manage')) {
+            <a routerLink="/kds" class="mise-btn mise-btn-secondary erp-btn-sm" data-testid="dash-open-kds-btn">
+              {{ 'NAV.KDS' | translate }}
+            </a>
+          }
+          @if (tenant.hasPermission('intelligence.view') || tenant.hasPermission('finance.view_reports')) {
+            <a routerLink="/intelligence" class="mise-btn mise-btn-secondary erp-btn-sm" data-testid="dash-open-intel-btn">
+              {{ 'NAV.INTELLIGENCE' | translate }}
             </a>
           }
           @if (tenant.hasPermission('inventory.manage')) {

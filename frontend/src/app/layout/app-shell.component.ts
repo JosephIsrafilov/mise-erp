@@ -157,21 +157,45 @@ import { TenantService } from '../core/tenant.service';
             </a>
           </div>
 
-          @if (tenant.hasPermission('pos.sell')) {
+          @if (tenant.hasPermission('pos.sell') || tenant.hasPermission('kitchen.view')) {
             <div class="nav-group">
               <div class="nav-group-label">{{ 'NAV.GROUP_POS' | translate }}</div>
-              <a routerLink="/pos" [routerLinkActiveOptions]="{ exact: true }" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_REGISTER' | translate" [attr.aria-label]="'NAV.POS_REGISTER' | translate" data-testid="nav-pos-register">
-                <svg lucideShoppingBag [size]="18"></svg>
-                <span class="nav-label">{{ 'NAV.POS_REGISTER' | translate }}</span>
-              </a>
-              <a routerLink="/pos/receipts" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_RECEIPTS' | translate" [attr.aria-label]="'NAV.POS_RECEIPTS' | translate" data-testid="nav-pos-receipts">
-                <svg lucideReceipt [size]="18"></svg>
-                <span class="nav-label">{{ 'NAV.POS_RECEIPTS' | translate }}</span>
-              </a>
-              <a routerLink="/pos/shifts" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_SHIFTS' | translate" [attr.aria-label]="'NAV.POS_SHIFTS' | translate" data-testid="nav-pos-shifts">
-                <svg lucideHistory [size]="18"></svg>
-                <span class="nav-label">{{ 'NAV.POS_SHIFTS' | translate }}</span>
-              </a>
+              @if (tenant.hasPermission('pos.sell')) {
+                <a routerLink="/terminal" class="nav-item" [attr.title]="'NAV.TERMINAL' | translate" [attr.aria-label]="'NAV.TERMINAL' | translate" data-testid="nav-terminal">
+                  <svg lucideSparkles [size]="18"></svg>
+                  <span class="nav-label">{{ 'NAV.TERMINAL' | translate }}</span>
+                </a>
+                <a routerLink="/pos" [routerLinkActiveOptions]="{ exact: true }" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_REGISTER' | translate" [attr.aria-label]="'NAV.POS_REGISTER' | translate" data-testid="nav-pos-register">
+                  <svg lucideShoppingBag [size]="18"></svg>
+                  <span class="nav-label">{{ 'NAV.POS_REGISTER' | translate }}</span>
+                </a>
+                <a routerLink="/pos/receipts" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_RECEIPTS' | translate" [attr.aria-label]="'NAV.POS_RECEIPTS' | translate" data-testid="nav-pos-receipts">
+                  <svg lucideReceipt [size]="18"></svg>
+                  <span class="nav-label">{{ 'NAV.POS_RECEIPTS' | translate }}</span>
+                </a>
+                <a routerLink="/pos/shifts" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.POS_SHIFTS' | translate" [attr.aria-label]="'NAV.POS_SHIFTS' | translate" data-testid="nav-pos-shifts">
+                  <svg lucideHistory [size]="18"></svg>
+                  <span class="nav-label">{{ 'NAV.POS_SHIFTS' | translate }}</span>
+                </a>
+              }
+              @if (tenant.hasPermission('kitchen.view') || tenant.hasPermission('kitchen.manage')) {
+                <a routerLink="/kds" class="nav-item" [attr.title]="'NAV.KDS' | translate" [attr.aria-label]="'NAV.KDS' | translate" data-testid="nav-kds">
+                  <svg lucideClipboardList [size]="18"></svg>
+                  <span class="nav-label">{{ 'NAV.KDS' | translate }}</span>
+                </a>
+              }
+              @if (tenant.hasPermission('recipes.manage') || tenant.hasPermission('kitchen.manage')) {
+                <a routerLink="/restaurant/skewers" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.SKEWERS' | translate" [attr.aria-label]="'NAV.SKEWERS' | translate" data-testid="nav-skewers">
+                  <svg lucideLayers [size]="18"></svg>
+                  <span class="nav-label">{{ 'NAV.SKEWERS' | translate }}</span>
+                </a>
+              }
+              @if (tenant.hasPermission('intelligence.view') || tenant.hasPermission('finance.view_reports')) {
+                <a routerLink="/intelligence" routerLinkActive="active" class="nav-item" [attr.title]="'NAV.INTELLIGENCE' | translate" [attr.aria-label]="'NAV.INTELLIGENCE' | translate" data-testid="nav-intelligence">
+                  <svg lucideSlidersHorizontal [size]="18"></svg>
+                  <span class="nav-label">{{ 'NAV.INTELLIGENCE' | translate }}</span>
+                </a>
+              }
             </div>
           }
 

@@ -9,6 +9,8 @@ import { ErpApiService } from '../../core/erp-api.service';
 import { PriceHistoryItem, PurchaseOrder, Supplier } from '../../core/erp.models';
 import { formatMoney, formatQty, formatShortDate, parseApiError } from '../../core/format';
 import { I18nService } from '../../core/i18n.service';
+import { RestaurantApiService } from '../../core/restaurant-api.service';
+import { ScanInvoiceResponse } from '../../core/restaurant.models';
 import { TenantService } from '../../core/tenant.service';
 import { VariantOption } from '../../core/variant-picker.logic';
 import { VariantPickerComponent } from '../../shared/variant-picker.component';
@@ -40,10 +42,17 @@ type PurchTab = 'suppliers' | 'orders' | 'history';
           }
         </div>
         @if (tenant.hasPermission('purchasing.manage') && (tab() === 'suppliers' || tab() === 'orders')) {
-          <button type="button" class="mise-btn mise-btn-primary erp-btn-sm" (click)="openCreate()" data-testid="purch-create-btn">
-            <svg lucidePlus [size]="16"></svg>
-            {{ (tab() === 'suppliers' ? 'PURCH.NEW_SUPPLIER' : 'PURCH.NEW_ORDER') | translate }}
-          </button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            @if (tab() === 'orders') {
+              <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" (click)="openInvoiceScan()" data-testid="purch-scan-invoice-btn">
+                📷 {{ 'AI.SCAN_INVOICE_BTN' | translate }}
+              </button>
+            }
+            <button type="button" class="mise-btn mise-btn-primary erp-btn-sm" (click)="openCreate()" data-testid="purch-create-btn">
+              <svg lucidePlus [size]="16"></svg>
+              {{ (tab() === 'suppliers' ? 'PURCH.NEW_SUPPLIER' : 'PURCH.NEW_ORDER') | translate }}
+            </button>
+          </div>
         }
       </div>
 
@@ -59,6 +68,45 @@ type PurchTab = 'suppliers' | 'orders' | 'history';
       }
 
       <section class="erp-panel">
+        @if (scanOpen()) {
+          <div class="erp-drawer-backdrop" (click)="scanOpen.set(false)" style="position:fixed;inset:0;background:rgba(15,23,42,0.45);z-index:60"></div>
+          <div class="erp-panel" style="position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(560px,calc(100vw - 24px));max-height:86vh;overflow-y:auto;padding:20px;z-index:61;display:flex;flex-direction:column;gap:12px" data-testid="scan-invoice-modal">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <div>
+                <h2 style="margin:0;font-size:17px">📷 {{ 'AI.SCAN_INVOICE_TITLE' | translate }}</h2>
+                <span class="mise-badge mise-badge-warm">{{ 'AI.STUB_BADGE' | translate }}</span>
+              </div>
+              <button type="button" class="mise-btn mise-btn-ghost erp-btn-sm" (click)="scanOpen.set(false)">✕</button>
+            </div>
+            <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" [disabled]="scanBusy()" (click)="runInvoiceScan()" data-testid="run-scan-invoice-btn">
+              {{ scanBusy() ? ('COMMON.LOADING' | translate) : ('AI.SCAN_RUN_DEMO' | translate) }}
+            </button>
+            @if (scanResult(); as sr) {
+              @if (sr.price_alerts.length > 0) {
+                <div class="mise-alert mise-alert-warning" data-testid="scan-price-alert">
+                  ⚠ {{ sr.price_alerts[0].product_name }}: {{ sr.price_alerts[0].previous_price }} → {{ sr.price_alerts[0].scanned_price }} ₼ (+{{ sr.price_alerts[0].spike_percent }}%)
+                </div>
+              }
+              <div class="mise-table-wrap">
+                <table class="erp-table">
+                  <thead><tr><th>Товар</th><th class="num">Кол-во</th><th class="num">Цена</th></tr></thead>
+                  <tbody>
+                    @for (ln of sr.lines; track ln.variant_id) {
+                      <tr>
+                        <td><strong>{{ ln.product_name }}</strong> <span class="mono text-muted">{{ ln.sku }}</span></td>
+                        <td class="num">{{ ln.qty }} {{ ln.uom_symbol }}</td>
+                        <td class="num">{{ ln.unit_cost }} ₼ @if (ln.price_spike_percent) { <span class="mise-badge mise-badge-danger">+{{ ln.price_spike_percent }}%</span> }</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+              <button type="button" class="mise-btn mise-btn-primary" [disabled]="submitting() || !sr.supplier_id" (click)="applyScanAsPo()" data-testid="apply-scan-po-btn">
+                {{ 'AI.SCAN_CREATE_PO' | translate }}
+              </button>
+            }
+          </div>
+        }
         @switch (tab()) {
           @case ('suppliers') {
             <div class="erp-toolbar">
@@ -439,6 +487,7 @@ export class PurchasingComponent implements OnDestroy {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly erp = inject(ErpApiService);
+  private readonly restApi = inject(RestaurantApiService);
   readonly tenant = inject(TenantService);
   readonly i18n = inject(I18nService);
 
@@ -457,6 +506,9 @@ export class PurchasingComponent implements OnDestroy {
   readonly filterSupplierId = signal('');
   readonly expandedPoId = signal<string | null>(null);
   readonly poSelectedVariant = signal<VariantOption | null>(null);
+  readonly scanOpen = signal(false);
+  readonly scanBusy = signal(false);
+  readonly scanResult = signal<ScanInvoiceResponse | null>(null);
 
   search = '';
   supForm = { code: '', name: '', email: '', phone: '', payment_terms_days: 14 };
@@ -682,5 +734,56 @@ export class PurchasingComponent implements OnDestroy {
   private flash(msg: string): void {
     this.toastMsg.set(msg);
     setTimeout(() => this.toastMsg.set(''), 3000);
+  }
+
+  openInvoiceScan(): void {
+    this.scanOpen.set(true);
+    this.scanResult.set(null);
+  }
+
+  runInvoiceScan(): void {
+    const branch = this.tenant.activeBranch();
+    if (!branch) return;
+    this.scanBusy.set(true);
+    this.restApi.scanInvoice({ branch_id: branch.id, filename: 'supplier_invoice_demo.jpg' }).subscribe({
+      next: (res) => {
+        this.scanResult.set(res);
+        this.scanBusy.set(false);
+      },
+      error: (e) => {
+        this.scanBusy.set(false);
+        this.errorMsg.set(parseApiError(e, 'Ошибка сканирования.', 'Нет связи.').message);
+      },
+    });
+  }
+
+  applyScanAsPo(): void {
+    const sr = this.scanResult();
+    const whId = this.tenant.activeBranch()?.warehouses?.[0]?.id;
+    if (!sr || !sr.supplier_id || !whId) return;
+    this.submitting.set(true);
+    this.erp
+      .createPurchaseOrder({
+        supplier: sr.supplier_id,
+        warehouse: whId,
+        notes: `AI Scan ${sr.invoice_number}`,
+        lines: sr.lines.map((l) => ({
+          variant: l.variant_id,
+          ordered_qty: l.qty,
+          unit_price: l.unit_cost,
+        })),
+      })
+      .subscribe({
+        next: (po) => {
+          this.submitting.set(false);
+          this.scanOpen.set(false);
+          this.flash(`PO ${po.number} created from AI scan.`);
+          this.reload();
+        },
+        error: (e) => {
+          this.submitting.set(false);
+          this.errorMsg.set(parseApiError(e, 'Ошибка создания заказа.', 'Нет связи.').message);
+        },
+      });
   }
 }

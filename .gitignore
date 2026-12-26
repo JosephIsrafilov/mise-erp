@@ -25,11 +25,11 @@ node_modules/
 .DS_Store
 .angular/
 frontend/dist/
-backend/staticfiles/
 *.sqlite3
 coverage/
 htmlcov/
 *.log
 *.zip
-backend-rust/target/
-!backend-rust/migrations/*.sql
+*.patch
+backend/target/
+!backend/migrations/*.sql

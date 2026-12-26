@@ -48,9 +48,11 @@ jobs:
       MISE_DEMO_CASHIER_PASSWORD: CiCashier!Pass2026
       MISE_DEMO_ACCOUNTANT_PASSWORD: CiAccountant!Pass2026
       MISE_DEMO_OTHER_ORG_PASSWORD: CiOtherOrg!Pass2026
+      MISE_DEMO_STAFF_PASSWORD: CiStaff!Pass2026
+      MISE_AI_PROVIDER: mock
     defaults:
       run:
-        working-directory: backend-rust
+        working-directory: backend
     steps:
       - uses: actions/checkout@v4
 
@@ -60,7 +62,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: backend-rust
+          workspaces: backend
 
       - name: Format check (cargo fmt --check)
         run: cargo fmt --check
@@ -93,6 +95,8 @@ jobs:
           ./target/release/mise-admin seed-catalog
           ./target/release/mise-admin seed-pos
           ./target/release/mise-admin seed-pos
+          ./target/release/mise-admin seed-doner
+          ./target/release/mise-admin seed-doner
           ./target/release/mise-admin verify
           ./target/release/mise-admin transit-exceptions
 
@@ -107,8 +111,8 @@ jobs:
       - name: Build final mise-rust-backend image with GHA BuildKit cache
         uses: docker/build-push-action@v6
         with:
-          context: backend-rust
-          file: backend-rust/Dockerfile
+          context: backend
+          file: backend/Dockerfile
           tags: mise-rust-mise-rust-backend:latest
           cache-from: type=gha,scope=rust-backend-image
           cache-to: type=gha,mode=max,scope=rust-backend-image
@@ -166,8 +170,8 @@ jobs:
         with:
           tool: cargo-audit
 
-      - name: Run cargo audit on backend-rust/Cargo.lock
-        working-directory: backend-rust
+      - name: Run cargo audit on backend/Cargo.lock
+        working-directory: backend
         run: cargo audit
 
       - uses: actions/setup-node@v4
@@ -184,9 +188,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Verify standalone Python scripts have zero Django imports & clean syntax
+      - name: Verify standalone Python test scripts have clean syntax
         run: |
-          python -m py_compile scripts/test_api_contract_rust.py scripts/test_browser_e2e.py scripts/test_sprint03_e2e.py scripts/test_sprint03_4_e2e.py scripts/test_sprint04_pos_e2e.py
+          python -m py_compile scripts/test_api_contract_rust.py scripts/test_browser_e2e.py scripts/test_sprint03_e2e.py scripts/test_sprint03_4_e2e.py scripts/test_sprint04_pos_e2e.py scripts/test_sprint05_doner_e2e.py
           python scripts/test_api_contract_rust.py --self-test-mutation
 
   e2e:
@@ -205,6 +209,8 @@ jobs:
       MISE_DEMO_CASHIER_PASSWORD: CiCashier!Pass2026
       MISE_DEMO_ACCOUNTANT_PASSWORD: CiAccountant!Pass2026
       MISE_DEMO_OTHER_ORG_PASSWORD: CiOtherOrg!Pass2026
+      MISE_DEMO_STAFF_PASSWORD: CiStaff!Pass2026
+      MISE_AI_PROVIDER: mock
     steps:
       - uses: actions/checkout@v4
 
@@ -226,6 +232,8 @@ jobs:
           MISE_DEMO_CASHIER_PASSWORD=CiCashier!Pass2026
           MISE_DEMO_ACCOUNTANT_PASSWORD=CiAccountant!Pass2026
           MISE_DEMO_OTHER_ORG_PASSWORD=CiOtherOrg!Pass2026
+          MISE_DEMO_STAFF_PASSWORD=CiStaff!Pass2026
+          MISE_AI_PROVIDER=mock
           EOF
 
       - name: Download and load prebuilt Rust backend image
@@ -239,14 +247,14 @@ jobs:
 
       - name: Start isolated Rust-only Mise stack (no Django, no Odoo)
         run: |
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env up -d mise-rust-db
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env build mise-rust-frontend
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin migrate
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-demo
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-catalog
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin verify
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin transit-exceptions
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env up -d --no-build mise-rust-backend mise-rust-frontend
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env up -d mise-rust-db
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env build mise-rust-frontend
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin migrate
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-demo
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-catalog
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin verify
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin transit-exceptions
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env up -d --no-build mise-rust-backend mise-rust-frontend
 
       - name: Wait for Rust backend and frontend healthchecks
         run: |
@@ -278,10 +286,18 @@ jobs:
 
       - name: Sprint 04 POS +48 AZN control shift E2E (Rust)
         run: |
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-pos
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-pos
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-pos
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-pos
           python scripts/test_sprint04_pos_e2e.py --base-url http://127.0.0.1:4300 --api-url http://127.0.0.1:8100 --shot-dir /tmp/mise-e2e-rs-s04
-          docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env run --rm mise-rust-backend mise-admin verify
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin verify
+
+      - name: Sprint 05 Döner Terminal + KDS SSE E2E (Rust)
+        run: |
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-doner
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin seed-doner
+          python scripts/test_sprint05_doner_e2e.py --base-url http://127.0.0.1:4300 --shot-dir /tmp/mise-e2e-rs-s05
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin verify
+          docker compose -p mise-rust-ci -f compose.yaml --env-file .env run --rm mise-rust-backend mise-admin transit-exceptions
 
       - name: Upload E2E screenshots on failure
         if: failure()
@@ -293,8 +309,9 @@ jobs:
             /tmp/mise-e2e-rs-s03
             /tmp/mise-e2e-rs-s034
             /tmp/mise-e2e-rs-s04
+            /tmp/mise-e2e-rs-s05
           if-no-files-found: ignore
 
       - name: Teardown disposable CI stacks
         if: always()
-        run: docker compose -p mise-rust-ci -f infra/compose.rust.yaml --env-file .env down -v || true
+        run: docker compose -p mise-rust-ci -f compose.yaml --env-file .env down -v || true

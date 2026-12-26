@@ -123,7 +123,7 @@ def run_self_test_mutation() -> None:
 def run_zero_odoo_check() -> None:
     root = Path(__file__).resolve().parent.parent
     bad: list[str] = []
-    for folder in (root / "backend-rust" / "crates", root / "frontend" / "src"):
+    for folder in (root / "backend" / "crates", root / "frontend" / "src"):
         if not folder.exists():
             continue
         for f in folder.rglob("*"):
@@ -133,7 +133,7 @@ def run_zero_odoo_check() -> None:
             if "import odoo" in txt or "from odoo" in txt or "use odoo" in txt or "odoo::" in txt:
                 bad.append(str(f))
     assert not bad, f"Unexpected Odoo imports found in active core: {bad}"
-    print("  [PASS] zero Odoo imports in backend-rust/ and frontend/src/")
+    print("  [PASS] zero Odoo imports in backend/ and frontend/src/")
 
 
 def run_suite(base: str, allow_mutations: bool) -> None:
@@ -200,7 +200,7 @@ def run_suite(base: str, allow_mutations: bool) -> None:
 
     # 5. Profiles, finance, admin, audit & price-history RBAC
     sc, tmpl = http_req(base, "GET", "/api/v1/profiles/templates/", token=owner["access"])
-    assert sc == 200 and len(tmpl["modes"]) == 4 and len(tmpl["templates"]) == 11
+    assert sc == 200 and len(tmpl["modes"]) == 4 and len(tmpl["templates"]) == 12 and "doner_fast_casual" in {t["code"] for t in tmpl["templates"]}
     assert http_req(base, "GET", f"/api/v1/finance/metrics/?branch_id={b_main['id']}", token=owner["access"])[0] == 200
     assert http_req(base, "GET", f"/api/v1/finance/metrics/?branch_id={b_main['id']}", token=acc["access"])[0] == 200
     assert http_req(base, "GET", f"/api/v1/finance/metrics/?branch_id={b_main['id']}", token=mgr["access"])[0] == 200
@@ -210,7 +210,7 @@ def run_suite(base: str, allow_mutations: bool) -> None:
     assert http_req(base, "GET", "/api/v1/admin/settings/", token=cashier["access"])[0] == 403
     assert http_req(base, "GET", "/api/v1/audit/logs/", token=cashier["access"])[0] == 403
     assert http_req(base, "GET", f"/api/v1/purchasing/price-history/?company_id={comp_ret['id']}", token=cashier["access"])[0] == 403
-    ok("profiles (4 modes / 11 templates), finance, admin, audit & price-history RBAC")
+    ok("profiles (4 modes / 12 templates), finance, admin, audit & price-history RBAC")
 
     # 6. Dashboard row_key & recursive cashier cost redaction
     sc, d_own = http_req(base, "GET", f"/api/v1/dashboard/summary/?branch_id={b_main['id']}", token=owner["access"])

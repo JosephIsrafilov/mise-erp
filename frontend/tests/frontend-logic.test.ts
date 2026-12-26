@@ -16,6 +16,14 @@ import {
   moveHighlight,
   resolveEnterSelection,
 } from '../src/app/core/variant-picker.logic.ts';
+import {
+  computeModifiedUnitPrice,
+  computeSkewerPreview,
+  formatElapsedTimer,
+  isSuspiciousQty,
+  kdsTimerSeverity,
+  splitEqualCents,
+} from '../src/app/core/terminal.logic.ts';
 import type { VariantOption } from '../src/app/core/variant-picker.logic.ts';
 
 const sampleVariants: VariantOption[] = [
@@ -191,5 +199,28 @@ describe('i18n parity and user-facing copy hygiene', () => {
         assert.equal(re.test(raw), false, `${lang}.json leaked forbidden term matching ${re}`);
       }
     }
+  });
+});
+
+describe('terminal.logic.ts (Sprint 05 modifiers, split check, KDS timers & skewer math)', () => {
+  it('computes modified unit price with BigInt penny precision', () => {
+    assert.equal(computeModifiedUnitPrice('4.50', ['2.00', '1.00', '0.00']), '7.50');
+    assert.equal(computeModifiedUnitPrice('4.50', ['0.50', '2.00']), '7.00');
+  });
+
+  it('splits bills equally without penny drift on remainder', () => {
+    assert.deepEqual(splitEqualCents('10.00', 3), ['3.33', '3.33', '3.34']);
+    assert.deepEqual(splitEqualCents('48.00', 2), ['24.00', '24.00']);
+    assert.deepEqual(splitEqualCents('1.00', 4), ['0.25', '0.25', '0.25', '0.25']);
+  });
+
+  it('flags suspicious quantities and computes KDS timer urgency & skewer preview', () => {
+    assert.equal(isSuspiciousQty(1), false);
+    assert.equal(isSuspiciousQty(11), true);
+    assert.equal(kdsTimerSeverity(120), 'ok');
+    assert.equal(kdsTimerSeverity(300), 'warn');
+    assert.equal(kdsTimerSeverity(600), 'urgent');
+    assert.equal(formatElapsedTimer(125), '02:05');
+    assert.equal(computeSkewerPreview('25', '72'), '18.00');
   });
 });
