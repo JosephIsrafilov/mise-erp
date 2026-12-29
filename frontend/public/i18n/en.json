@@ -15,6 +15,8 @@
     "LOADING": "Signing in...",
     "ERROR": "Incorrect email or password. Please check and try again.",
     "NETWORK_ERROR": "Cannot reach the server. Check your connection and retry.",
+    "TOGGLE_PW": "Show or hide password",
+    "PIN_TERMINAL_LINK": "PIN sign-in (Terminal)",
     "DEMO_TITLE": "Demo environment",
     "DEMO_NOTE": "Catalog, inventory, purchasing, and simulated POS are active in this demo (no bank or e-kassa).",
     "DEMO_OWNER": "Owner — all companies, branches, and metrics",
@@ -631,7 +633,19 @@
     "VOICE_TITLE": "Voice order",
     "VOICE_PLACEHOLDER": "e.g. Table 3, two chicken doner no onion and two ayran",
     "VOICE_PARSE": "Parse order",
-    "VOICE_APPLY": "Add to check"
+    "VOICE_APPLY": "Add to check",
+    "VOICE_SPEAK": "🎙 Dictate",
+    "VOICE_STOP": "⏹ Stop",
+    "QUEUE": "Queue",
+    "NEW_EMPTY_CHECK": "New check",
+    "SHIFT_CLOSE": "Close shift",
+    "SHIFT_OPENING": "Opening cash",
+    "SHIFT_EXPECTED": "Expected cash",
+    "SHIFT_COUNTED": "Counted cash",
+    "SHIFT_SALES": "Shift sales",
+    "PRINT_RECEIPT": "Print",
+    "SERVED_OK": "Served",
+    "GUEST_SHORT": "G"
   },
   "KDS": {
     "STATION_ALL": "All",
@@ -647,7 +661,11 @@
     "VOIDED": "Voided",
     "START": "Start",
     "MARK_READY": "Ready!",
-    "SERVED_BTN": "Served"
+    "SERVED_BTN": "Served",
+    "SOUND_TOGGLE": "New ticket sound",
+    "ALL_START": "Start all",
+    "ALL_READY": "All ready",
+    "ALL_SERVED": "Serve all"
   },
   "REST": {
     "TITLE": "Skewers & Recipes",
@@ -670,7 +688,14 @@
     "SCRAP_KG": "Scrap / waste",
     "RETAIL": "Price",
     "FOOD_COST": "Food cost",
-    "MARGIN": "Margin"
+    "MARGIN": "Margin",
+    "PORTIONS_SHORT": "port.",
+    "NEW_RECIPE": "New recipe",
+    "RECIPE_PRODUCT": "Dish / item",
+    "RECIPE_STATION": "Kitchen station",
+    "RECIPE_ADD_ING": "+ Ingredient",
+    "RECIPE_INGREDIENT": "Ingredient",
+    "RECIPE_ALL_TYPES": "All order types"
   },
   "INTEL": {
     "TITLE": "Radar & Analytics",
@@ -683,7 +708,24 @@
     "CREATE_DRAFT_PO": "Create draft PO",
     "COPILOT_TITLE": "Ask Mise",
     "COPILOT_PLACEHOLDER": "Ask about revenue, margin, voids, or skewer...",
-    "ASK": "Ask"
+    "ASK": "Ask",
+    "COL_ITEM": "Item",
+    "COL_AVAIL": "Available",
+    "COL_DAILY": "Daily usage",
+    "COL_ORDER": "Order qty",
+    "COL_DISH": "Dish",
+    "COL_SOLD": "Sold",
+    "COL_REVENUE": "Revenue",
+    "COL_PROFIT": "Profit",
+    "COL_MARGIN": "Margin",
+    "COL_CLASS": "Class",
+    "BCG_STAR": "Stars — protect",
+    "BCG_PLOWHORSE": "Plowhorses — raise margin",
+    "BCG_PUZZLE": "Puzzles — promote",
+    "BCG_DOG": "Dogs — review",
+    "PROMPT_REV": "Revenue & margin",
+    "PROMPT_ALERTS": "Voids & alerts",
+    "PROMPT_SKEWER": "Skewer left"
   },
   "AI": {
     "STUB_BADGE": "AI stub (test mode)",

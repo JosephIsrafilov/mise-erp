@@ -1,4 +1,4 @@
-import { Component, effect, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { TranslatePipe } from '@ngx-translate/core';
@@ -70,10 +70,10 @@ import { TenantService } from '../../core/tenant.service';
             <table class="erp-table">
               <thead>
                 <tr>
-                  <th>SKU / Товар</th>
-                  <th class="num">Доступно</th>
-                  <th class="num">Расход/день</th>
-                  <th class="num">Заказать</th>
+                  <th>{{ 'INTEL.COL_ITEM' | translate }}</th>
+                  <th class="num">{{ 'INTEL.COL_AVAIL' | translate }}</th>
+                  <th class="num">{{ 'INTEL.COL_DAILY' | translate }}</th>
+                  <th class="num">{{ 'INTEL.COL_ORDER' | translate }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -90,17 +90,35 @@ import { TenantService } from '../../core/tenant.service';
           </div>
         </section>
       } @else if (tab() === 'matrix') {
+        <div class="bcg-cards">
+          <div class="erp-panel bcg-box bcg-star">
+            <div class="bcg-cnt tabular">{{ bcgCounts().star }}</div>
+            <div class="bcg-lbl">⭐ {{ 'INTEL.BCG_STAR' | translate }}</div>
+          </div>
+          <div class="erp-panel bcg-box bcg-plowhorse">
+            <div class="bcg-cnt tabular">{{ bcgCounts().plowhorse }}</div>
+            <div class="bcg-lbl">🐎 {{ 'INTEL.BCG_PLOWHORSE' | translate }}</div>
+          </div>
+          <div class="erp-panel bcg-box bcg-puzzle">
+            <div class="bcg-cnt tabular">{{ bcgCounts().puzzle }}</div>
+            <div class="bcg-lbl">🧩 {{ 'INTEL.BCG_PUZZLE' | translate }}</div>
+          </div>
+          <div class="erp-panel bcg-box bcg-dog">
+            <div class="bcg-cnt tabular">{{ bcgCounts().dog }}</div>
+            <div class="bcg-lbl">🐕 {{ 'INTEL.BCG_DOG' | translate }}</div>
+          </div>
+        </div>
         <section class="erp-panel">
           <div class="mise-table-wrap">
             <table class="erp-table">
               <thead>
                 <tr>
-                  <th>Блюдо</th>
-                  <th class="num">Продано</th>
-                  <th class="num">Выручка</th>
-                  <th class="num">FIFO-прибыль</th>
-                  <th class="num">Маржа</th>
-                  <th>Класс BCG</th>
+                  <th>{{ 'INTEL.COL_DISH' | translate }}</th>
+                  <th class="num">{{ 'INTEL.COL_SOLD' | translate }}</th>
+                  <th class="num">{{ 'INTEL.COL_REVENUE' | translate }}</th>
+                  <th class="num">{{ 'INTEL.COL_PROFIT' | translate }}</th>
+                  <th class="num">{{ 'INTEL.COL_MARGIN' | translate }}</th>
+                  <th>{{ 'INTEL.COL_CLASS' | translate }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -125,9 +143,9 @@ import { TenantService } from '../../core/tenant.service';
             <span class="mise-badge mise-badge-warm">{{ 'AI.STUB_BADGE' | translate }}</span>
           </div>
           <div class="cp-prompts">
-            <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" (click)="ask('Какая сегодня выручка и маржа?')">Выручка и маржа</button>
-            <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" (click)="ask('Какие отмены и алерты?')">Отмены и алерты</button>
-            <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" (click)="ask('Сколько осталось мяса на вертеле?')">Остаток вертела</button>
+            <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" (click)="askKey('INTEL.PROMPT_REV')">{{ 'INTEL.PROMPT_REV' | translate }}</button>
+            <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" (click)="askKey('INTEL.PROMPT_ALERTS')">{{ 'INTEL.PROMPT_ALERTS' | translate }}</button>
+            <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" (click)="askKey('INTEL.PROMPT_SKEWER')">{{ 'INTEL.PROMPT_SKEWER' | translate }}</button>
           </div>
           <form (ngSubmit)="ask(question)" class="cp-form">
             <input class="mise-input" [(ngModel)]="question" name="q" [placeholder]="'INTEL.COPILOT_PLACEHOLDER' | translate" data-testid="copilot-input" />
@@ -155,8 +173,16 @@ import { TenantService } from '../../core/tenant.service';
     .alert-row.sev-high { border-left-color: #dc2626; }
     .ar-title { font-weight: 700; font-size: 14px; }
     .ar-detail { font-size: 12.5px; }
+    .bcg-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    .bcg-box { padding: 14px; border-top: 3px solid var(--border-subtle); }
+    .bcg-star { border-top-color: #0e7c66; }
+    .bcg-plowhorse { border-top-color: #d97706; }
+    .bcg-puzzle { border-top-color: #2563eb; }
+    .bcg-dog { border-top-color: #dc2626; }
+    .bcg-cnt { font-size: 26px; font-weight: 800; }
+    .bcg-lbl { font-size: 12.5px; color: var(--text-secondary); margin-top: 4px; }
     .copilot-box { padding: 18px; display: flex; flex-direction: column; gap: 12px; }
-    .cp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .cp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
     .cp-head h2 { margin: 0; font-size: 16px; }
     .cp-prompts { display: flex; gap: 8px; flex-wrap: wrap; }
     .cp-form { display: flex; gap: 8px; }
@@ -179,6 +205,14 @@ export class IntelligenceComponent {
   readonly msg = signal('');
   question = '';
 
+  readonly bcgCounts = computed(() => {
+    const out = { star: 0, plowhorse: 0, puzzle: 0, dog: 0 };
+    for (const m of this.matrix()) {
+      out[m.quadrant] = (out[m.quadrant] ?? 0) + 1;
+    }
+    return out;
+  });
+
   constructor() {
     effect(() => {
       const b = this.tenant.activeBranch();
@@ -189,6 +223,15 @@ export class IntelligenceComponent {
         this.restApi.getMenuMatrix(b.id).subscribe({ next: (r) => this.matrix.set(r.items), error: () => undefined });
       }
     });
+  }
+
+  askKey(key: string): void {
+    const map: Record<string, string> = {
+      'INTEL.PROMPT_REV': 'Какая сегодня выручка и маржа?',
+      'INTEL.PROMPT_ALERTS': 'Какие отмены и алерты?',
+      'INTEL.PROMPT_SKEWER': 'Сколько осталось мяса на вертеле?',
+    };
+    this.ask(map[key] ?? key);
   }
 
   ask(q: string): void {

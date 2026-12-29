@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, Output, computed, signal } from '@angular/core';
+import { Component, EventEmitter, Output, computed, effect, input, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TranslatePipe } from '@ngx-translate/core';
 
@@ -20,8 +20,13 @@ export interface CheckoutSubmitEvent {
     <div class="co-panel" role="dialog" data-testid="checkout-sheet">
       <div class="co-head">
         <div>
-          <div class="co-title">{{ 'TERM.PAY_TITLE' | translate }} · #{{ order.queue_number }}</div>
-          <div class="co-sub">{{ order.table_name || ('TERM.' + order.order_type.toUpperCase() | translate) }}</div>
+          @if (order(); as ord) {
+            <div class="co-title">{{ 'TERM.PAY_TITLE' | translate }} · #{{ ord.queue_number }}</div>
+            <div class="co-sub">{{ ord.table_name || ('TERM.' + ord.order_type.toUpperCase() | translate) }}</div>
+          } @else {
+            <div class="co-title">{{ 'TERM.PAY_TITLE' | translate }}</div>
+            <div class="co-sub">{{ titleLabel() }}</div>
+          }
         </div>
         <button type="button" class="co-close" (click)="cancelled.emit()">✕</button>
       </div>
@@ -67,7 +72,7 @@ export interface CheckoutSubmitEvent {
           <label class="f-lbl">{{ 'POS.TENDERED_CASH' | translate }} (₼)</label>
           <input class="f-inp" type="text" inputmode="decimal" [(ngModel)]="tendered" data-testid="co-tendered-input" />
           @if (hasChange()) {
-            <div class="change-box">{{ 'POS.CHANGE_DUE' | translate }}: <strong>{{ formatCents(changeCents()) }} ₼</strong></div>
+            <div class="change-box" data-testid="checkout-change-box">{{ 'POS.CHANGE_DUE' | translate }}: <strong>{{ formatCents(changeCents()) }} ₼</strong></div>
           }
         } @else if (method() === 'split') {
           <div class="split-inputs">
@@ -85,7 +90,7 @@ export interface CheckoutSubmitEvent {
         <div class="sim-note">{{ 'POS.SIMULATED_BADGE' | translate }}</div>
       </div>
 
-      <button type="button" class="pay-confirm" [disabled]="busy" (click)="submit()" data-testid="checkout-confirm-btn">
+      <button type="button" class="pay-confirm" [disabled]="busy() || !isPaymentValid()" (click)="submit()" data-testid="checkout-confirm-btn">
         {{ 'TERM.CONFIRM_PAY' | translate }} · {{ dueAmount() }} ₼
       </button>
     </div>
@@ -121,12 +126,14 @@ export interface CheckoutSubmitEvent {
     .change-box { padding: 10px 12px; border-radius: 10px; background: #064e3b; color: #a7f3d0; font-size: 15px; }
     .sim-note { font-size: 11.5px; color: #fcd34d; text-align: center; }
     .pay-confirm { width: 100%; min-height: 54px; border-radius: 14px; border: none; background: #10b981; color: #052e16; font-size: 17px; font-weight: 800; cursor: pointer; }
-    .pay-confirm:disabled { opacity: 0.55; }
+    .pay-confirm:disabled { opacity: 0.5; cursor: not-allowed; }
   `,
 })
-export class CheckoutSheetComponent implements OnChanges {
-  @Input({ required: true }) order!: RestaurantOrder;
-  @Input() busy = false;
+export class CheckoutSheetComponent {
+  readonly order = input<RestaurantOrder | null>(null);
+  readonly retailTotal = input<string | null>(null);
+  readonly titleLabel = input<string>('');
+  readonly busy = input<boolean>(false);
   @Output() submitted = new EventEmitter<CheckoutSubmitEvent>();
   @Output() cancelled = new EventEmitter<void>();
 
@@ -140,7 +147,7 @@ export class CheckoutSheetComponent implements OnChanges {
 
   readonly guests = computed(() => {
     const set = new Set<number>();
-    for (const l of this.order?.lines ?? []) {
+    for (const l of this.order()?.lines ?? []) {
       if (l.kds_status !== 'voided' && parseCents(l.unpaid_amount) > 0n) {
         set.add(l.guest_no);
       }
@@ -149,9 +156,11 @@ export class CheckoutSheetComponent implements OnChanges {
   });
 
   readonly dueAmount = computed(() => {
-    if (this.mode() === 'full') return this.order?.unpaid_amount ?? '0.00';
+    const rt = this.retailTotal();
+    if (rt !== null) return rt;
+    if (this.mode() === 'full') return this.order()?.unpaid_amount ?? '0.00';
     let sum = 0n;
-    for (const l of this.order?.lines ?? []) {
+    for (const l of this.order()?.lines ?? []) {
       if (l.kds_status !== 'voided' && l.guest_no === this.selectedGuest()) {
         sum += parseCents(l.unpaid_amount);
       }
@@ -159,10 +168,15 @@ export class CheckoutSheetComponent implements OnChanges {
     return formatCents(sum);
   });
 
-  ngOnChanges(): void {
-    this.mode.set('full');
-    this.method.set('cash');
-    this.resetAmounts();
+  constructor() {
+    effect(() => {
+      // Reset amounts whenever the order or retail total changes
+      void this.order();
+      void this.retailTotal();
+      this.mode.set('full');
+      this.method.set('cash');
+      this.resetAmounts();
+    });
   }
 
   setMode(m: 'full'): void {
@@ -204,7 +218,17 @@ export class CheckoutSheetComponent implements OnChanges {
     return this.changeCents() > 0n;
   }
 
+  isPaymentValid(): boolean {
+    const due = parseCents(this.dueAmount());
+    if (due <= 0n) return false;
+    if (this.method() === 'split') {
+      return parseCents(this.splitCash) + parseCents(this.splitCard) === due;
+    }
+    return true;
+  }
+
   submit(): void {
+    if (!this.isPaymentValid()) return;
     const due = this.dueAmount();
     const payments =
       this.method() === 'cash'

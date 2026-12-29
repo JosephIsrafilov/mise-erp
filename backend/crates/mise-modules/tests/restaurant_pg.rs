@@ -833,7 +833,95 @@ async fn skewer_bom_split_check_void_and_ai_stubs_end_to_end() {
     .await;
     assert!(matches!(locked, Err(AppError::TooManyRequests(_))));
 
-    // 8. Verify tables_list endpoint works cleanly
+    // 8. Verify waiter can mark ready -> served (but NOT preparing), and voiding sole line releases table
+    let (_, Json(sord)) = orders_create(
+        State(fx.state.clone()),
+        fx.waiter_h.clone(),
+        Json(json!({ "branch_id": fx.branch_id, "register_id": fx.reg_id, "table_id": fx.table_id, "order_type": "dine_in", "send_to_kitchen": true, "lines": [{ "variant_id": fx.ayran_vid, "qty": "1" }] })),
+    )
+    .await
+    .unwrap();
+    let sord_id = sord["id"].as_str().unwrap().to_string();
+    let sline_id = sord["lines"][0]["id"].as_str().unwrap().to_string();
+
+    // Waiter must still be forbidden from starting kitchen prep
+    let prep_denied = kds_line_status(
+        State(fx.state.clone()),
+        fx.waiter_h.clone(),
+        Path(sline_id.clone()),
+        Json(json!({ "status": "preparing" })),
+    )
+    .await;
+    assert!(matches!(prep_denied, Err(AppError::Forbidden(_))));
+
+    // Re-calling orders_create on same open table with new line appends instead of dropping
+    let (re_st, Json(sord2)) = orders_create(
+        State(fx.state.clone()),
+        fx.waiter_h.clone(),
+        Json(json!({ "branch_id": fx.branch_id, "register_id": fx.reg_id, "table_id": fx.table_id, "order_type": "dine_in", "lines": [{ "variant_id": fx.ayran_vid, "qty": "1" }] })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(re_st, axum::http::StatusCode::OK);
+    assert_eq!(sord2["lines"].as_array().unwrap().len(), 2);
+    let sline2_id = sord2["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["id"].as_str().unwrap() != sline_id)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Kitchen marks ready -> waiter marks served OK
+    let _ = kds_line_status(
+        State(fx.state.clone()),
+        fx.kitchen_h.clone(),
+        Path(sline_id.clone()),
+        Json(json!({ "status": "ready" })),
+    )
+    .await
+    .unwrap();
+    let Json(srv_res) = kds_line_status(
+        State(fx.state.clone()),
+        fx.waiter_h.clone(),
+        Path(sline_id.clone()),
+        Json(json!({ "status": "served" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(srv_res["kds_status"], "served");
+
+    // Void both lines (first needs manager override since served; second is draft) -> order cancelled & table freed
+    let Json(ov2) = manager_override(
+        State(fx.state.clone()),
+        fx.waiter_h.clone(),
+        Json(json!({ "branch_id": fx.branch_id, "pin": "9999", "action": "void_after_prep" })),
+    )
+    .await
+    .unwrap();
+    let _ = orders_void_line(
+        State(fx.state.clone()),
+        fx.waiter_h.clone(),
+        Path((sord_id.clone(), sline_id)),
+        Json(
+            json!({ "reason": "Test release 1", "manager_override_token": ov2["override_token"] }),
+        ),
+    )
+    .await
+    .unwrap();
+    let Json(after_void) = orders_void_line(
+        State(fx.state.clone()),
+        fx.waiter_h.clone(),
+        Path((sord_id, sline2_id)),
+        Json(json!({ "reason": "Test release 2" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(after_void["status"], "cancelled");
+
+    // 9. Verify tables_list shows table freed again
     let Json(tbls) = tables_list(
         State(fx.state.clone()),
         fx.waiter_h.clone(),
@@ -846,6 +934,10 @@ async fn skewer_bom_split_check_void_and_ai_stubs_end_to_end() {
     .await
     .unwrap();
     assert_eq!(tbls["zones"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        tbls["zones"][0]["tables"][0]["visual_status"], "free",
+        "Voiding last line must free the table!"
+    );
     let _ = fx.lavash_vid;
 }
 

@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output, computed, signal } from '@angular/core';
+import { Component, EventEmitter, Output, computed, input, signal } from '@angular/core';
 import { TranslatePipe } from '@ngx-translate/core';
 
 import { DiningTable, DiningZone } from '../../core/restaurant.models';
@@ -9,9 +9,9 @@ import { DiningTable, DiningZone } from '../../core/restaurant.models';
   imports: [TranslatePipe],
   template: `
     <div class="tmap-wrap" data-testid="terminal-table-map">
-      @if (zones.length > 1) {
+      @if (zones().length > 1) {
         <div class="zone-tabs">
-          @for (z of zones; track z.id) {
+          @for (z of zones(); track z.id) {
             <button
               type="button"
               class="zone-pill"
@@ -37,7 +37,7 @@ import { DiningTable, DiningZone } from '../../core/restaurant.models';
               [class.st-open]="t.visual_status === 'open'"
               [class.st-cooking]="t.visual_status === 'cooking'"
               [class.st-ready]="t.visual_status === 'ready'"
-              [class.selected]="selectedTableId === t.id"
+              [class.selected]="selectedTableId() === t.id"
               (click)="tablePicked.emit(t)"
               [attr.data-testid]="'table-card-' + t.code"
             >
@@ -109,13 +109,14 @@ import { DiningTable, DiningZone } from '../../core/restaurant.models';
   `,
 })
 export class TableMapComponent {
-  @Input() zones: DiningZone[] = [];
-  @Input() selectedTableId: string | null = null;
+  readonly zones = input<DiningZone[]>([]);
+  readonly selectedTableId = input<string | null>(null);
   @Output() tablePicked = new EventEmitter<DiningTable>();
 
   readonly activeZoneId = signal<string>('');
   readonly visibleTables = computed(() => {
-    const z = this.zones.find((x) => x.id === this.activeZoneId()) ?? this.zones[0];
+    const list = this.zones();
+    const z = list.find((x) => x.id === this.activeZoneId()) ?? list[0];
     return z?.tables ?? [];
   });
 }

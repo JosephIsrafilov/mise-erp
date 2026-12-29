@@ -15,6 +15,8 @@
     "LOADING": "Daxil olunur...",
     "ERROR": "Email və ya şifrə yanlışdır. Məlumatları yoxlayın.",
     "NETWORK_ERROR": "Serverlə əlaqə yoxdur. Bağlantını yoxlayın və yenidən cəhd edin.",
+    "TOGGLE_PW": "Şifrəni göstər və ya gizlət",
+    "PIN_TERMINAL_LINK": "PIN ilə giriş (Terminal)",
     "DEMO_TITLE": "Demo mühiti",
     "DEMO_NOTE": "Bu demo versiyada kataloq, anbar, satınalma və təlim POS-kassası işləyir (bank və e-kassa yoxdur).",
     "DEMO_OWNER": "Sahib — bütün şirkətlər, filiallar və göstəricilər",
@@ -631,7 +633,19 @@
     "VOICE_TITLE": "Səsli sifariş",
     "VOICE_PLACEHOLDER": "Məsələn: 3-cü masa, iki toyuq dönər soğansız və iki ayran",
     "VOICE_PARSE": "Sifarişi tanı",
-    "VOICE_APPLY": "Çekə əlavə et"
+    "VOICE_APPLY": "Çekə əlavə et",
+    "VOICE_SPEAK": "🎙 Səslə de",
+    "VOICE_STOP": "⏹ Dayandır",
+    "QUEUE": "Növbə",
+    "NEW_EMPTY_CHECK": "Yeni çek",
+    "SHIFT_CLOSE": "Növbəni bağla",
+    "SHIFT_OPENING": "Başlanğıc nağd",
+    "SHIFT_EXPECTED": "Kassada gözlənilən",
+    "SHIFT_COUNTED": "Sayılan nağd",
+    "SHIFT_SALES": "Növbə satışları",
+    "PRINT_RECEIPT": "Çap et",
+    "SERVED_OK": "Verildi",
+    "GUEST_SHORT": "Q"
   },
   "KDS": {
     "STATION_ALL": "Hamısı",
@@ -647,7 +661,11 @@
     "VOIDED": "Ləğv edildi",
     "START": "Başla",
     "MARK_READY": "Hazırdır!",
-    "SERVED_BTN": "Verildi"
+    "SERVED_BTN": "Verildi",
+    "SOUND_TOGGLE": "Yeni sifariş səsi",
+    "ALL_START": "Hamısını başla",
+    "ALL_READY": "Hamısı hazırdır",
+    "ALL_SERVED": "Hamısını ver"
   },
   "REST": {
     "TITLE": "Şiş və texkartlar",
@@ -670,7 +688,14 @@
     "SCRAP_KG": "Tullantı / yanıq",
     "RETAIL": "Qiymət",
     "FOOD_COST": "Maya",
-    "MARGIN": "Marja"
+    "MARGIN": "Marja",
+    "PORTIONS_SHORT": "pors.",
+    "NEW_RECIPE": "Yeni texkart",
+    "RECIPE_PRODUCT": "Yemək / məhsul",
+    "RECIPE_STATION": "Mətbəx stansiyası",
+    "RECIPE_ADD_ING": "+ İnqrediyent",
+    "RECIPE_INGREDIENT": "İnqrediyent",
+    "RECIPE_ALL_TYPES": "Bütün sifariş tipləri"
   },
   "INTEL": {
     "TITLE": "Radar və analitika",
@@ -683,7 +708,24 @@
     "CREATE_DRAFT_PO": "Sifariş qaralaması yarat",
     "COPILOT_TITLE": "Mise-dan soruş",
     "COPILOT_PLACEHOLDER": "Dövriyyə, marja, ləğv və ya şiş haqqında soruşun...",
-    "ASK": "Soruş"
+    "ASK": "Soruş",
+    "COL_ITEM": "Məhsul",
+    "COL_AVAIL": "Mövcuddur",
+    "COL_DAILY": "Gündəlik sərf",
+    "COL_ORDER": "Sifariş",
+    "COL_DISH": "Yemək",
+    "COL_SOLD": "Satılıb",
+    "COL_REVENUE": "Dövriyyə",
+    "COL_PROFIT": "Mənfəət",
+    "COL_MARGIN": "Marja",
+    "COL_CLASS": "Sinif",
+    "BCG_STAR": "Ulduzlar — qoruyun",
+    "BCG_PLOWHORSE": "Atlar — marjanı artırın",
+    "BCG_PUZZLE": "Tapmacalar — tanıdın",
+    "BCG_DOG": "Zəiflər — yenidən baxın",
+    "PROMPT_REV": "Dövriyyə və marja",
+    "PROMPT_ALERTS": "Ləğvlər və siqnallar",
+    "PROMPT_SKEWER": "Şiş qalığı"
   },
   "AI": {
     "STUB_BADGE": "AI stub (test rejimi)",

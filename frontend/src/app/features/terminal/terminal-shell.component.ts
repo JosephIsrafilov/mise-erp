@@ -1,10 +1,12 @@
-import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, HostListener, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { TranslatePipe } from '@ngx-translate/core';
+import { firstValueFrom } from 'rxjs';
 
 import { AuthService } from '../../core/auth.service';
 import { I18nService } from '../../core/i18n.service';
+import { LangCode } from '../../core/models';
 import { PosApiService } from '../../core/pos-api.service';
 import { PosRegister, PosShift } from '../../core/pos.models';
 import { RestaurantApiService } from '../../core/restaurant-api.service';
@@ -38,6 +40,15 @@ interface DraftLine {
   notes: string;
 }
 
+interface PrintableReceipt {
+  sale_number: string;
+  queue_number: number;
+  total_amount: string;
+  cash_change: string;
+  branch_name: string;
+  lines: { name: string; qty: string; total: string }[];
+}
+
 function makeKey(prefix: string): string {
   const rand = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
   return `${prefix}-${rand}`;
@@ -58,9 +69,9 @@ function makeKey(prefix: string): string {
   ],
   template: `
     <div class="term-root" data-testid="terminal-root">
-      <!-- 1. PIN LOCK SCREEN (paired device, 1-second switch) -->
+      <!-- 1. PIN LOCK SCREEN (paired device, 1-second switch, keyboard supported) -->
       @if (locked() || !auth.isAuthenticated()) {
-        <div class="pin-screen" data-testid="terminal-pin-screen">
+        <div class="pin-screen no-print" data-testid="terminal-pin-screen">
           <div class="pin-box">
             <div class="pin-brand">
               <div class="brand-badge">M</div>
@@ -100,8 +111,8 @@ function makeKey(prefix: string): string {
           </div>
         </div>
       } @else {
-        <!-- 2. SLIM FULLSCREEN TOP BAR (48px) -->
-        <header class="term-top">
+        <!-- 2. SLIM FULLSCREEN TOP BAR (50px) -->
+        <header class="term-top no-print">
           <div class="tt-left">
             <button type="button" class="top-chip" (click)="lockTerminal()" [title]="'TERM.LOCK_PIN' | translate" data-testid="terminal-lock-btn">
               <span class="live-dot" [class.on]="sseLive()"></span>
@@ -128,55 +139,80 @@ function makeKey(prefix: string): string {
 
           <div class="tt-right">
             @if (isRestaurantMode()) {
+              <button type="button" class="top-chip queue-btn" (click)="openQueue()" [title]="'TERM.QUEUE' | translate" data-testid="terminal-queue-btn">
+                📋 <span class="q-cnt">{{ activeOrders().length }}</span>
+              </button>
               <button type="button" class="icon-btn voice-top" (click)="voiceOpen.set(true)" [title]="'TERM.VOICE_TITLE' | translate" data-testid="terminal-voice-btn">
                 🎤
               </button>
               <a routerLink="/kds" class="icon-btn" [title]="'NAV.KDS' | translate">🍳</a>
             }
-            @if (!hasDeviceToken() && branchId()) {
-              <button type="button" class="top-chip pair-btn" (click)="pairCurrentBrowser()" data-testid="terminal-pair-btn">
-                📌 {{ 'TERM.PAIR_DEVICE' | translate }}
+            @if (activeShift()) {
+              <button type="button" class="icon-btn" (click)="openShiftClose()" [title]="'TERM.SHIFT_CLOSE' | translate" data-testid="terminal-shift-btn">
+                💰
               </button>
             }
-            @if (tenant.hasPermission('finance.view_reports') || tenant.hasPermission('catalog.manage')) {
+            <button type="button" class="icon-btn lang-btn" (click)="cycleLang()" data-testid="terminal-lang-btn">
+              {{ i18n.currentLang().toUpperCase() }}
+            </button>
+            @if (!hasDeviceToken() && branchId()) {
+              <button type="button" class="top-chip pair-btn" (click)="pairCurrentBrowser()" data-testid="terminal-pair-btn" [title]="'TERM.PAIR_DEVICE' | translate">
+                📌 <span class="pair-lbl">{{ 'TERM.PAIR_DEVICE' | translate }}</span>
+              </button>
+            }
+            @if (tenant.hasPermission('finance.view_reports') || tenant.hasPermission('catalog.view')) {
               <a routerLink="/dashboard" class="icon-btn" [title]="'NAV.DASHBOARD' | translate">⚙</a>
             }
           </div>
         </header>
 
-        <!-- Ready Notification Toast -->
         @if (readyToast()) {
-          <div class="ready-banner" (click)="readyToast.set('')" data-testid="terminal-ready-toast">
+          <div class="ready-banner no-print" (click)="readyToast.set('')" data-testid="terminal-ready-toast">
             🔔 {{ readyToast() }}
           </div>
         }
 
         @if (errorMsg()) {
-          <div class="term-err" (click)="errorMsg.set('')" data-testid="terminal-error">{{ errorMsg() }}</div>
+          <div class="term-err no-print" (click)="errorMsg.set('')" data-testid="terminal-error">{{ errorMsg() }}</div>
         }
 
-        @if (lastReceipt()) {
+        @if (lastReceipt(); as lr) {
           <div class="receipt-overlay" (click)="lastReceipt.set(null)" data-testid="terminal-receipt-done">
-            <div class="rec-card" (click)="$event.stopPropagation()">
-              <div class="rec-ok">✓</div>
-              <div class="rec-q">#{{ lastReceipt()!.queue_number }}</div>
-              <div class="rec-num">{{ lastReceipt()!.sale_number }}</div>
-              <div class="rec-sum">{{ lastReceipt()!.total_amount }} ₼</div>
-              @if (hasPositiveAmount(lastReceipt()!.cash_change)) {
-                <div class="rec-chg">{{ 'POS.CHANGE_DUE' | translate }}: {{ lastReceipt()!.cash_change }} ₼</div>
+            <div class="rec-card printable-receipt" (click)="$event.stopPropagation()">
+              <div class="rec-brand">{{ lr.branch_name }}</div>
+              <div class="rec-ok no-print">✓</div>
+              @if (lr.queue_number > 0) {
+                <div class="rec-q">#{{ lr.queue_number }}</div>
               }
-              <button type="button" class="rec-btn" (click)="lastReceipt.set(null)" data-testid="receipt-next-btn">
-                {{ 'POS.NEW_SALE' | translate }}
-              </button>
+              <div class="rec-num">{{ lr.sale_number }}</div>
+              @if (lr.lines.length > 0) {
+                <div class="rec-lines">
+                  @for (rl of lr.lines; track $index) {
+                    <div class="rec-ln"><span>{{ rl.qty }}× {{ rl.name }}</span><span>{{ rl.total }} ₼</span></div>
+                  }
+                </div>
+              }
+              <div class="rec-sum">{{ lr.total_amount }} ₼</div>
+              @if (hasPositiveAmount(lr.cash_change)) {
+                <div class="rec-chg">{{ 'POS.CHANGE_DUE' | translate }}: {{ lr.cash_change }} ₼</div>
+              }
+              <div class="rec-actions no-print">
+                <button type="button" class="rec-print" (click)="printReceipt()" data-testid="receipt-print-btn">
+                  🖨 {{ 'TERM.PRINT_RECEIPT' | translate }}
+                </button>
+                <button type="button" class="rec-btn" (click)="lastReceipt.set(null)" data-testid="receipt-next-btn">
+                  {{ 'POS.NEW_SALE' | translate }}
+                </button>
+              </div>
             </div>
           </div>
         }
 
-        <!-- 3. OPEN SHIFT GATE (integrated inside Terminal) -->
+        <!-- 3. OPEN SHIFT GATE -->
         @if (loading()) {
-          <div class="center-state">{{ 'COMMON.LOADING' | translate }}</div>
+          <div class="center-state no-print">{{ 'COMMON.LOADING' | translate }}</div>
         } @else if (!activeShift()) {
-          <div class="shift-gate" data-testid="terminal-open-shift">
+          <div class="shift-gate no-print" data-testid="terminal-open-shift">
             <div class="sg-card">
               <h2>{{ 'POS.OPEN_SHIFT_TITLE' | translate }}</h2>
               <p>{{ activeRegister()?.name || tenant.activeBranch()?.name }}</p>
@@ -189,7 +225,7 @@ function makeKey(prefix: string): string {
           </div>
         } @else {
           <!-- 4. MAIN WORKSPACE (100dvh fixed grid, zero page scroll) -->
-          <div class="term-body" [class.mobile-tab-menu]="mobileTab() === 'menu'" [class.mobile-tab-tables]="mobileTab() === 'tables'" [class.mobile-tab-cart]="mobileTab() === 'cart'">
+          <div class="term-body no-print" [class.mobile-tab-menu]="mobileTab() === 'menu'" [class.mobile-tab-tables]="mobileTab() === 'tables'" [class.mobile-tab-cart]="mobileTab() === 'cart'">
             <!-- LEFT: CHECK / ORDER PANEL -->
             <aside class="check-pane" data-testid="terminal-check-pane">
               <div class="check-head">
@@ -203,16 +239,21 @@ function makeKey(prefix: string): string {
                     <span>{{ 'TERM.NEW_CHECK' | translate }}</span>
                   }
                 </div>
-                @if (isRestaurantMode()) {
-                  <div class="ot-toggle">
-                    <button type="button" [class.active]="orderType() === 'dine_in'" (click)="orderType.set('dine_in')" data-testid="ot-dine-in">
-                      {{ 'TERM.DINE_IN' | translate }}
-                    </button>
-                    <button type="button" [class.active]="orderType() === 'takeaway'" (click)="orderType.set('takeaway')" data-testid="ot-takeaway">
-                      {{ 'TERM.TAKEAWAY' | translate }}
-                    </button>
-                  </div>
-                }
+                <div class="ch-tools">
+                  @if (activeOrder() || draftLines().length > 0) {
+                    <button type="button" class="new-chk-btn" (click)="startFreshCheck()" [title]="'TERM.NEW_EMPTY_CHECK' | translate" data-testid="terminal-new-check-btn">+</button>
+                  }
+                  @if (isRestaurantMode()) {
+                    <div class="ot-toggle">
+                      <button type="button" [class.active]="orderType() === 'dine_in'" (click)="orderType.set('dine_in')" data-testid="ot-dine-in">
+                        {{ 'TERM.DINE_IN' | translate }}
+                      </button>
+                      <button type="button" [class.active]="orderType() === 'takeaway'" (click)="orderType.set('takeaway')" data-testid="ot-takeaway">
+                        {{ 'TERM.TAKEAWAY' | translate }}
+                      </button>
+                    </div>
+                  }
+                </div>
               </div>
 
               <div class="check-scroll">
@@ -225,6 +266,9 @@ function makeKey(prefix: string): string {
                           <div class="cl-name">
                             <strong>{{ stripQty(ln.qty) }}×</strong> {{ ln.product_name }}
                             <span class="kds-pill" [class]="'kp-' + ln.kds_status">{{ 'KDS.' + ln.kds_status.toUpperCase() | translate }}</span>
+                            @if (ln.guest_no > 1) {
+                              <span class="guest-pill">{{ 'TERM.GUEST_SHORT' | translate }}{{ ln.guest_no }}</span>
+                            }
                           </div>
                           @if (ln.modifiers.length > 0) {
                             <div class="cl-mods">{{ modLabels(ln.modifiers) }}</div>
@@ -232,6 +276,9 @@ function makeKey(prefix: string): string {
                         </div>
                         <div class="cl-right">
                           <span class="cl-price">{{ ln.unpaid_amount }} ₼</span>
+                          @if (ln.kds_status === 'ready') {
+                            <button type="button" class="serve-btn" (click)="markLineServed(ln.id)" [title]="'TERM.SERVED_OK' | translate" [attr.data-testid]="'serve-line-' + ln.sku">✓</button>
+                          }
                           @if (isZeroAmount(ln.settled_qty)) {
                             <button type="button" class="void-btn" (click)="requestVoidLine(ln.id, ln.kds_status)" [attr.data-testid]="'void-line-' + ln.sku">✕</button>
                           }
@@ -241,14 +288,22 @@ function makeKey(prefix: string): string {
                   }
                 }
 
-                <!-- Draft unsent lines -->
+                <!-- Draft unsent lines (merged + subtotal + quick guest toggle) -->
                 @for (d of draftLines(); track d.localId) {
                   <div class="c-line draft" [attr.data-testid]="'draft-line-' + d.item.sku">
                     <div class="cl-main">
-                      <div class="cl-name"><strong>{{ d.qty }}×</strong> {{ d.item.product_name }}</div>
+                      <div class="cl-name">
+                        <strong>{{ d.qty }}×</strong> {{ d.item.product_name }}
+                        @if (isRestaurantMode()) {
+                          <button type="button" class="guest-cycle" (click)="cycleDraftGuest(d.localId)" [attr.data-testid]="'draft-guest-' + d.item.sku">
+                            {{ 'TERM.GUEST_SHORT' | translate }}{{ d.guestNo }}
+                          </button>
+                        }
+                      </div>
                       @if (d.modifierNames.length > 0) {
                         <div class="cl-mods">{{ d.modifierNames.join(', ') }}</div>
                       }
+                      <div class="cl-sub">{{ lineSubtotal(d) }} ₼</div>
                     </div>
                     <div class="cl-qty">
                       <button type="button" (click)="stepDraft(d.localId, -1)">−</button>
@@ -278,6 +333,7 @@ function makeKey(prefix: string): string {
                     <button
                       type="button"
                       class="act-pay"
+                      [class.full]="draftLines().length === 0"
                       [disabled]="busy() || (!activeOrder() && draftLines().length === 0)"
                       (click)="openCheckout()"
                       data-testid="terminal-pay-btn"
@@ -290,7 +346,7 @@ function makeKey(prefix: string): string {
                     type="button"
                     class="act-pay full"
                     [disabled]="busy() || draftLines().length === 0"
-                    (click)="retailQuickCheckout()"
+                    (click)="openRetailCheckout()"
                     data-testid="terminal-retail-pay-btn"
                   >
                     {{ 'TERM.PAY_NOW' | translate }} · {{ combinedTotal() }} ₼
@@ -310,7 +366,6 @@ function makeKey(prefix: string): string {
                   />
                 </div>
               } @else {
-                <!-- Search / Barcode bar + Category Pills -->
                 <div class="menu-controls">
                   <input
                     class="m-search"
@@ -321,19 +376,18 @@ function makeKey(prefix: string): string {
                     [placeholder]="isRestaurantMode() ? ('TERM.SEARCH_MENU' | translate) : ('POS.SEARCH_PLACEHOLDER' | translate)"
                     data-testid="terminal-search"
                   />
-                  @if (categories().length > 0) {
-                    <div class="cat-pills">
-                      <button type="button" [class.active]="selectedCategoryId() === ''" (click)="selectCategory('')">
+                  @if (allCategories().length > 0) {
+                    <div class="cat-pills" data-testid="terminal-cat-pills">
+                      <button type="button" [class.active]="selectedCategoryId() === ''" (click)="selectCategory('')" data-testid="cat-pill-all">
                         {{ 'TERM.ALL' | translate }}
                       </button>
-                      @for (c of categories(); track c.id) {
-                        <button type="button" [class.active]="selectedCategoryId() === c.id" (click)="selectCategory(c.id)">
+                      @for (c of allCategories(); track c.id) {
+                        <button type="button" [class.active]="selectedCategoryId() === c.id" (click)="selectCategory(c.id)" [attr.data-testid]="'cat-pill-' + c.id">
                           {{ c.label }}
                         </button>
                       }
                     </div>
                   }
-                  <!-- Tier-1 1-Tap Upsell Strip -->
                   @if (upsellItems().length > 0 && isRestaurantMode()) {
                     <div class="upsell-strip" data-testid="terminal-upsell-strip">
                       <span class="up-lbl">⚡ {{ 'TERM.UPSELL' | translate }}</span>
@@ -359,7 +413,12 @@ function makeKey(prefix: string): string {
                         [attr.data-testid]="'menu-tile-' + it.sku"
                       >
                         <div class="mt-top">
-                          <span class="mt-name">{{ it.product_name }}</span>
+                          <div class="mt-names">
+                            <span class="mt-name">{{ it.product_name }}</span>
+                            @if (hasDistinctVariant(it)) {
+                              <span class="mt-var" [attr.data-testid]="'tile-var-' + it.sku">{{ it.variant_name }}</span>
+                            }
+                          </div>
                           @if (it.available_portions !== null && it.available_portions !== undefined) {
                             <span class="mt-port" [class.low]="it.available_portions <= 5">{{ it.available_portions }}</span>
                           } @else if (it.track_inventory && it.available_qty !== null) {
@@ -381,7 +440,7 @@ function makeKey(prefix: string): string {
           </div>
 
           <!-- 5. MOBILE BOTTOM THUMB BAR (< 768px) -->
-          <nav class="mob-nav" data-testid="terminal-mobile-nav">
+          <nav class="mob-nav no-print" data-testid="terminal-mobile-nav">
             @if (isRestaurantMode()) {
               <button type="button" [class.active]="mobileTab() === 'tables'" (click)="mobileTab.set('tables'); workMode.set('tables')" data-testid="mob-tab-tables">
                 <span>🪑</span>
@@ -406,6 +465,49 @@ function makeKey(prefix: string): string {
         }
       }
 
+      <!-- ACTIVE ORDERS QUEUE DRAWER -->
+      @if (queueOpen()) {
+        <div class="drawer-bg no-print" (click)="queueOpen.set(false)"></div>
+        <aside class="queue-drawer no-print" data-testid="terminal-queue-drawer">
+          <div class="qd-head">
+            <strong>{{ 'TERM.QUEUE' | translate }} ({{ activeOrders().length }})</strong>
+            <button type="button" class="qd-close" (click)="queueOpen.set(false)">✕</button>
+          </div>
+          <div class="qd-list">
+            @for (o of activeOrders(); track o.id) {
+              <button type="button" class="qd-item" (click)="selectActiveOrder(o)" [attr.data-testid]="'queue-ord-' + o.queue_number">
+                <div class="qi-top">
+                  <strong>{{ o.table_name || ('#' + o.queue_number) }}</strong>
+                  <span class="qi-sum">{{ o.unpaid_amount }} ₼</span>
+                </div>
+                <div class="qi-sub">{{ o.number }} · {{ 'TERM.' + o.order_type.toUpperCase() | translate }} · {{ o.lines.length }} поз.</div>
+              </button>
+            }
+          </div>
+        </aside>
+      }
+
+      <!-- INLINE SHIFT CLOSE MODAL -->
+      @if (shiftModalOpen() && activeShift(); as sh) {
+        <div class="drawer-bg no-print" (click)="shiftModalOpen.set(false)"></div>
+        <div class="shift-modal no-print" role="dialog" data-testid="terminal-shift-modal">
+          <h3>{{ 'TERM.SHIFT_CLOSE' | translate }} · {{ sh.number }}</h3>
+          <div class="sm-grid">
+            <div><small>{{ 'TERM.SHIFT_OPENING' | translate }}</small><strong>{{ sh.opening_float }} ₼</strong></div>
+            <div><small>{{ 'TERM.SHIFT_SALES' | translate }}</small><strong>{{ sh.sales_count }} ({{ sh.net_sales }} ₼)</strong></div>
+            <div><small>{{ 'TERM.SHIFT_EXPECTED' | translate }}</small><strong>{{ sh.expected_cash }} ₼</strong></div>
+          </div>
+          <label class="sm-lbl">{{ 'TERM.SHIFT_COUNTED' | translate }} (₼)</label>
+          <input class="sg-inp" type="text" inputmode="decimal" [(ngModel)]="countedCash" data-testid="term-counted-cash" />
+          <div class="sm-actions">
+            <button type="button" class="sm-cancel" (click)="shiftModalOpen.set(false)">{{ 'COMMON.CANCEL' | translate }}</button>
+            <button type="button" class="sm-close-btn" [disabled]="busy()" (click)="submitCloseShift()" data-testid="term-close-shift-btn">
+              {{ 'TERM.SHIFT_CLOSE' | translate }}
+            </button>
+          </div>
+        </div>
+      }
+
       <!-- MODALS / SHEETS -->
       @if (modifierTarget(); as mt) {
         <mise-modifier-sheet
@@ -421,6 +523,16 @@ function makeKey(prefix: string): string {
           [busy]="busy()"
           (submitted)="submitCheckout($event)"
           (cancelled)="checkoutOrder.set(null)"
+        />
+      }
+
+      @if (retailCheckoutOpen()) {
+        <mise-checkout-sheet
+          [retailTotal]="combinedTotal()"
+          [titleLabel]="tenant.activeBranch()?.name || ''"
+          [busy]="busy()"
+          (submitted)="submitRetailCheckout($event)"
+          (cancelled)="retailCheckoutOpen.set(false)"
         />
       }
 
@@ -478,7 +590,7 @@ function makeKey(prefix: string): string {
     }
     .tt-left, .tt-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
     .top-chip {
-      display: inline-flex; align-items: center; gap: 6px;
+      display: inline-flex; align-items: center; gap: 5px;
       height: 34px; padding: 0 10px; border-radius: 99px;
       border: 1px solid #334155; background: #1e293b; color: #f8fafc;
       font-size: 12.5px; font-weight: 600; cursor: pointer; max-width: 170px;
@@ -495,39 +607,49 @@ function makeKey(prefix: string): string {
     .mode-seg button.active { background: #0e7c66; color: #fff; }
     .ready-cnt { background: #10b981; color: #052e16; font-size: 10.5px; padding: 1px 5px; border-radius: 99px; font-weight: 800; }
     .retail-pill { font-size: 12.5px; color: #94a3b8; font-weight: 600; }
+    .queue-btn { border-color: #475569; padding: 0 9px; }
+    .q-cnt { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: #fcd34d; font-weight: 800; }
     .icon-btn {
       width: 34px; height: 34px; border-radius: 10px;
       border: 1px solid #334155; background: #1e293b; color: #f8fafc;
-      display: grid; place-items: center; text-decoration: none; font-size: 15px; cursor: pointer;
+      display: grid; place-items: center; text-decoration: none; font-size: 15px; cursor: pointer; flex-shrink: 0;
     }
+    .lang-btn { font-size: 11px; font-weight: 800; font-family: 'IBM Plex Mono', monospace; }
     .voice-top { border-color: #2563eb; background: #172554; }
     .pair-btn { font-size: 11.5px; padding: 0 8px; }
 
     .ready-banner { background: #059669; color: #fff; padding: 10px 14px; font-weight: 700; font-size: 14px; text-align: center; cursor: pointer; }
     .term-err { background: #7f1d1d; color: #fecaca; padding: 8px 14px; font-size: 13px; text-align: center; cursor: pointer; }
 
-    /* RECEIPT OVERLAY */
+    /* RECEIPT OVERLAY + THERMAL PRINT */
     .receipt-overlay { position: fixed; inset: 0; background: rgba(2,6,23,0.82); z-index: 110; display: grid; place-items: center; padding: 16px; }
-    .rec-card { width: min(320px, 100%); background: #0f172a; border: 2px solid #10b981; border-radius: 22px; padding: 28px; text-align: center; display: flex; flex-direction: column; gap: 8px; }
-    .rec-ok { width: 52px; height: 52px; margin: 0 auto; border-radius: 99px; background: #064e3b; color: #34d399; display: grid; place-items: center; font-size: 28px; font-weight: 800; }
-    .rec-q { font-size: 46px; font-weight: 900; color: #34d399; font-family: 'IBM Plex Mono', monospace; }
-    .rec-num { font-size: 13px; color: #94a3b8; font-family: 'IBM Plex Mono', monospace; }
-    .rec-sum { font-size: 22px; font-weight: 700; }
-    .rec-chg { font-size: 15px; color: #6ee7b7; }
-    .rec-btn { margin-top: 10px; min-height: 48px; border-radius: 12px; border: none; background: #10b981; color: #052e16; font-weight: 800; font-size: 16px; cursor: pointer; }
+    .rec-card { width: min(330px, 100%); background: #0f172a; border: 2px solid #10b981; border-radius: 22px; padding: 24px; text-align: center; display: flex; flex-direction: column; gap: 8px; }
+    .rec-brand { font-size: 13px; font-weight: 700; color: #94a3b8; }
+    .rec-ok { width: 48px; height: 48px; margin: 0 auto; border-radius: 99px; background: #064e3b; color: #34d399; display: grid; place-items: center; font-size: 26px; font-weight: 800; }
+    .rec-q { font-size: 44px; font-weight: 900; color: #34d399; font-family: 'IBM Plex Mono', monospace; }
+    .rec-num { font-size: 12.5px; color: #94a3b8; font-family: 'IBM Plex Mono', monospace; }
+    .rec-lines { text-align: left; border-top: 1px dashed #334155; border-bottom: 1px dashed #334155; padding: 8px 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+    .rec-ln { display: flex; justify-content: space-between; gap: 8px; font-family: 'IBM Plex Mono', monospace; }
+    .rec-sum { font-size: 22px; font-weight: 800; font-family: 'IBM Plex Mono', monospace; }
+    .rec-chg { font-size: 14px; color: #6ee7b7; }
+    .rec-actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; margin-top: 8px; }
+    .rec-print { min-height: 46px; border-radius: 12px; border: 1px solid #475569; background: #1e293b; color: #f8fafc; font-weight: 700; cursor: pointer; }
+    .rec-btn { min-height: 46px; border-radius: 12px; border: none; background: #10b981; color: #052e16; font-weight: 800; font-size: 15px; cursor: pointer; }
 
     .center-state, .shift-gate { flex: 1; display: grid; place-items: center; padding: 20px; }
     .sg-card { width: min(380px, 100%); background: #0f172a; border: 1px solid #334155; border-radius: 20px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
     .sg-card h2 { margin: 0; color: #f8fafc; }
     .sg-card p { margin: 0; color: #94a3b8; font-size: 13px; }
-    .sg-inp { min-height: 48px; border-radius: 12px; border: 1px solid #475569; background: #0b1120; color: #fff; font-size: 20px; font-family: 'IBM Plex Mono', monospace; padding: 0 12px; }
+    .sg-inp { min-height: 48px; border-radius: 12px; border: 1px solid #475569; background: #0b1120; color: #fff; font-size: 20px; font-family: 'IBM Plex Mono', monospace; padding: 0 12px; width: 100%; box-sizing: border-box; }
     .sg-btn { min-height: 52px; border-radius: 14px; border: none; background: #0e7c66; color: #fff; font-size: 16px; font-weight: 800; cursor: pointer; }
 
     /* MAIN SPLIT WORKSPACE */
-    .term-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 0; overflow: hidden; }
+    .term-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 370px minmax(0, 1fr); gap: 0; overflow: hidden; }
     .check-pane { display: flex; flex-direction: column; min-height: 0; background: #0f172a; border-right: 1px solid #1e293b; }
     .check-head { padding: 10px 12px; border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .ch-title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .ch-title { font-size: 15.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .ch-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .new-chk-btn { width: 28px; height: 28px; border-radius: 8px; border: 1px solid #475569; background: #1e293b; color: #f8fafc; font-size: 16px; font-weight: 700; cursor: pointer; }
     .ord-badge { font-size: 11px; color: #94a3b8; font-family: 'IBM Plex Mono', monospace; }
     .ot-toggle { display: flex; background: #1e293b; border-radius: 8px; padding: 2px; }
     .ot-toggle button { height: 28px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; color: #94a3b8; font-size: 11.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
@@ -541,11 +663,16 @@ function makeKey(prefix: string): string {
     .cl-main { min-width: 0; }
     .cl-name { font-size: 13.5px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
     .cl-mods { font-size: 11.5px; color: #94a3b8; margin-top: 2px; }
+    .cl-sub { font-size: 12px; color: #6ee7b7; font-family: 'IBM Plex Mono', monospace; margin-top: 2px; font-weight: 700; }
+    .guest-pill { font-size: 10px; padding: 1px 5px; border-radius: 6px; background: #334155; color: #fcd34d; font-weight: 700; }
+    .guest-cycle { font-size: 10.5px; padding: 2px 6px; border-radius: 6px; border: 1px solid #60a5fa; background: #1e3a8a; color: #dbeafe; font-weight: 700; cursor: pointer; }
     .kds-pill { font-size: 10px; padding: 1px 6px; border-radius: 99px; font-weight: 700; background: #334155; color: #e2e8f0; }
     .kp-preparing { background: #92400e; color: #fde68a; }
     .kp-ready { background: #059669; color: #fff; }
+    .kp-served { background: #1e293b; color: #94a3b8; }
     .cl-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .cl-price { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; font-weight: 700; }
+    .serve-btn { width: 30px; height: 30px; border-radius: 8px; border: 1px solid #10b981; background: #064e3b; color: #6ee7b7; font-weight: 900; cursor: pointer; }
     .void-btn { width: 28px; height: 28px; border-radius: 8px; border: 1px solid #7f1d1d; background: #450a0a; color: #fca5a5; cursor: pointer; }
     .cl-qty { display: flex; gap: 4px; }
     .cl-qty button { width: 32px; height: 32px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 16px; cursor: pointer; }
@@ -557,7 +684,7 @@ function makeKey(prefix: string): string {
     .act-send, .act-pay { min-height: 50px; border-radius: 12px; border: none; font-size: 14.5px; font-weight: 800; cursor: pointer; }
     .act-send { background: #f59e0b; color: #451a03; }
     .act-pay { background: #10b981; color: #052e16; }
-    .act-pay.full { width: 100%; }
+    .act-pay.full { width: 100%; grid-column: 1 / -1; }
     .act-send:disabled, .act-pay:disabled { opacity: 0.45; cursor: not-allowed; }
 
     .main-pane { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
@@ -572,10 +699,10 @@ function makeKey(prefix: string): string {
     .up-chip span { color: #fcd34d; font-family: 'IBM Plex Mono', monospace; }
 
     .pane-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 16px; }
-    .menu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+    .menu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(154px, 1fr)); gap: 10px; }
     .menu-tile {
       display: flex; flex-direction: column; justify-content: space-between;
-      min-height: 104px; padding: 12px; border-radius: 14px;
+      min-height: 108px; padding: 12px; border-radius: 14px;
       border: 2px solid #334155; background: #172033; color: #f8fafc;
       text-align: left; cursor: pointer;
     }
@@ -584,12 +711,35 @@ function makeKey(prefix: string): string {
     .menu-tile.is-drink { border-top: 4px solid #38bdf8; }
     .menu-tile.is-service { border-top: 4px solid #a78bfa; }
     .mt-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
-    .mt-name { font-size: 14.5px; font-weight: 700; line-height: 1.2; }
+    .mt-names { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .mt-name { font-size: 14px; font-weight: 700; line-height: 1.2; }
+    .mt-var { font-size: 11.5px; color: #94a3b8; font-weight: 500; }
     .mt-port { font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 99px; background: #0f172a; color: #6ee7b7; font-family: 'IBM Plex Mono', monospace; flex-shrink: 0; }
     .mt-port.low { background: #7f1d1d; color: #fecaca; }
     .mt-bot { display: flex; justify-content: space-between; align-items: baseline; }
     .mt-price { font-size: 17px; color: #34d399; font-family: 'IBM Plex Mono', monospace; }
     .mt-mod-dot { font-size: 12px; color: #fbbf24; }
+
+    /* QUEUE DRAWER & SHIFT MODAL */
+    .drawer-bg { position: fixed; inset: 0; background: rgba(2,6,23,0.72); z-index: 92; }
+    .queue-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(340px, 90vw); background: #0f172a; border-left: 1px solid #334155; z-index: 93; display: flex; flex-direction: column; }
+    .qd-head { padding: 14px 16px; border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; }
+    .qd-close { width: 34px; height: 34px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; cursor: pointer; }
+    .qd-list { padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+    .qd-item { text-align: left; padding: 12px; border-radius: 12px; border: 1px solid #334155; background: #172033; color: #f8fafc; cursor: pointer; }
+    .qi-top { display: flex; justify-content: space-between; font-size: 15px; }
+    .qi-sum { color: #34d399; font-family: 'IBM Plex Mono', monospace; font-weight: 700; }
+    .qi-sub { font-size: 12px; color: #94a3b8; margin-top: 3px; }
+
+    .shift-modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); width: min(380px, calc(100vw - 24px)); background: #0f172a; border: 1px solid #334155; border-radius: 18px; padding: 20px; z-index: 94; display: flex; flex-direction: column; gap: 12px; }
+    .shift-modal h3 { margin: 0; color: #f8fafc; }
+    .sm-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; background: #1e293b; padding: 10px; border-radius: 12px; font-size: 12px; }
+    .sm-grid small { display: block; color: #94a3b8; font-size: 10.5px; }
+    .sm-grid strong { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; color: #34d399; }
+    .sm-lbl { font-size: 12px; color: #94a3b8; }
+    .sm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .sm-cancel { min-height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid #475569; background: transparent; color: #cbd5e1; cursor: pointer; }
+    .sm-close-btn { min-height: 44px; padding: 0 16px; border-radius: 10px; border: none; background: #f59e0b; color: #451a03; font-weight: 800; cursor: pointer; }
 
     .mob-nav { display: none; }
 
@@ -610,8 +760,23 @@ function makeKey(prefix: string): string {
       }
       .mob-nav button small { font-size: 11px; font-weight: 600; }
       .mob-nav button.active { color: #34d399; }
-      .pair-btn, .voice-top { display: none; }
+      .voice-top, .pair-lbl, .lang-btn, .mode-seg { display: none; }
+      .term-top { padding: 0 8px; gap: 6px; }
+      .tt-left, .tt-right { gap: 4px; }
+      .tt-left .top-chip { max-width: 132px; padding: 0 8px; height: 32px; font-size: 12px; }
+      .retail-pill { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 96px; font-size: 11.5px; }
+      .queue-btn { height: 32px; padding: 0 7px; font-size: 11.5px; }
+      .icon-btn { width: 32px; height: 32px; font-size: 14px; }
+      .pair-btn { height: 32px; padding: 0 7px; }
       .menu-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    @media print {
+      .no-print { display: none !important; }
+      .term-root { background: #fff !important; color: #000 !important; height: auto !important; overflow: visible !important; }
+      .receipt-overlay { position: static !important; background: #fff !important; padding: 0 !important; }
+      .printable-receipt { width: 76mm !important; border: none !important; background: #fff !important; color: #000 !important; padding: 4mm !important; }
+      .rec-q, .rec-sum, .rec-brand, .rec-num, .rec-ln, .rec-chg { color: #000 !important; }
     }
   `,
 })
@@ -636,7 +801,9 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
   readonly activeRegister = signal<PosRegister | null>(null);
   readonly activeShift = signal<PosShift | null>(null);
   readonly zones = signal<DiningZone[]>([]);
+  readonly activeOrders = signal<RestaurantOrder[]>([]);
   readonly menuItems = signal<TerminalMenuItem[]>([]);
+  readonly allCategories = signal<{ id: string; label: string }[]>([]);
   readonly upsellItems = signal<UpsellItem[]>([]);
   readonly selectedCategoryId = signal('');
   readonly workMode = signal<'counter' | 'tables'>('counter');
@@ -648,12 +815,16 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
 
   readonly modifierTarget = signal<TerminalMenuItem | null>(null);
   readonly checkoutOrder = signal<RestaurantOrder | null>(null);
+  readonly retailCheckoutOpen = signal(false);
+  readonly queueOpen = signal(false);
+  readonly shiftModalOpen = signal(false);
   readonly voidTarget = signal<{ lineId: string; status: string } | null>(null);
   readonly voidError = signal('');
   readonly voiceOpen = signal(false);
-  readonly lastReceipt = signal<{ sale_number: string; queue_number: number; total_amount: string; cash_change: string } | null>(null);
+  readonly lastReceipt = signal<PrintableReceipt | null>(null);
 
   openingFloat = '50.00';
+  countedCash = '0.00';
   searchText = '';
   private sseCleanup: (() => void) | null = null;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -667,15 +838,6 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
   readonly readyTablesCount = computed(() =>
     this.zones().flatMap((z) => z.tables).filter((t) => t.visual_status === 'ready').length
   );
-  readonly categories = computed(() => {
-    const seen = new Map<string, string>();
-    for (const it of this.menuItems()) {
-      if (it.category_id && !seen.has(it.category_id)) {
-        seen.set(it.category_id, it.category_name_i18n ? this.i18n.pick(it.category_name_i18n, '') : '');
-      }
-    }
-    return Array.from(seen.entries()).map(([id, label]) => ({ id, label }));
-  });
   readonly cartCount = computed(() => {
     const draft = this.draftLines().reduce((a, l) => a + l.qty, 0);
     const srv = (this.activeOrder()?.lines ?? []).filter((l) => l.kds_status !== 'voided').length;
@@ -688,6 +850,18 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
     }
     return formatCents(sum);
   });
+
+  @HostListener('window:keydown', ['$event'])
+  onWindowKey(ev: KeyboardEvent): void {
+    if (!this.locked() && this.auth.isAuthenticated()) return;
+    if (ev.key >= '0' && ev.key <= '9') {
+      this.onPinKey(ev.key);
+    } else if (ev.key === 'Backspace') {
+      this.onPinKey('C');
+    } else if (ev.key === 'Enter') {
+      this.onPinKey('OK');
+    }
+  }
 
   ngOnInit(): void {
     if (!this.auth.isAuthenticated()) {
@@ -710,6 +884,12 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
     if (this.searchTimer) clearTimeout(this.searchTimer);
   }
 
+  cycleLang(): void {
+    const order: LangCode[] = ['az', 'ru', 'en'];
+    const next = order[(order.indexOf(this.i18n.currentLang()) + 1) % order.length];
+    this.i18n.setLang(next);
+  }
+
   private bootstrapBranch(): void {
     const bid = this.branchId();
     if (!bid) {
@@ -730,6 +910,7 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
               this.refreshMenu();
               if (this.isRestaurantMode()) {
                 this.refreshTables();
+                this.refreshActiveOrders();
                 this.refreshUpsell();
               }
               this.connectSse(bid);
@@ -760,6 +941,7 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
         }
         if (this.isRestaurantMode()) {
           this.refreshTables();
+          this.refreshActiveOrders();
           if (this.activeOrder()) {
             this.reloadOrder(this.activeOrder()!.id);
           }
@@ -787,13 +969,25 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
     const reg = this.activeRegister();
     const bid = this.branchId();
     if (!bid) return;
+    const isUnfiltered = !this.selectedCategoryId() && !this.searchText.trim();
     this.restApi.getCatalog({
       branch_id: reg ? undefined : bid,
       register_id: reg?.id,
       search: this.searchText.trim() || undefined,
       category_id: this.selectedCategoryId() || undefined,
     }).subscribe({
-      next: (res) => this.menuItems.set(res.results),
+      next: (res) => {
+        this.menuItems.set(res.results);
+        if (isUnfiltered) {
+          const seen = new Map<string, string>();
+          for (const it of res.results) {
+            if (it.category_id && !seen.has(it.category_id)) {
+              seen.set(it.category_id, it.category_name_i18n ? this.i18n.pick(it.category_name_i18n, '') : '');
+            }
+          }
+          this.allCategories.set(Array.from(seen.entries()).map(([id, label]) => ({ id, label })));
+        }
+      },
       error: () => undefined,
     });
   }
@@ -803,6 +997,15 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
     if (!bid) return;
     this.restApi.getTables(bid).subscribe({
       next: (res) => this.zones.set(res.zones),
+      error: () => undefined,
+    });
+  }
+
+  refreshActiveOrders(): void {
+    const bid = this.branchId();
+    if (!bid) return;
+    this.restApi.getOrders(bid, 'active').subscribe({
+      next: (ords) => this.activeOrders.set(ords),
       error: () => undefined,
     });
   }
@@ -848,6 +1051,31 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
     }
   }
 
+  startFreshCheck(): void {
+    this.activeOrder.set(null);
+    this.selectedTable.set(null);
+    this.draftLines.set([]);
+    this.workMode.set('counter');
+  }
+
+  openQueue(): void {
+    this.refreshActiveOrders();
+    this.queueOpen.set(true);
+  }
+
+  selectActiveOrder(ord: RestaurantOrder): void {
+    this.queueOpen.set(false);
+    this.activeOrder.set(ord);
+    this.draftLines.set([]);
+    this.orderType.set(ord.order_type);
+    const tbl = ord.table_id
+      ? this.zones().flatMap((z) => z.tables).find((t) => t.id === ord.table_id) ?? null
+      : null;
+    this.selectedTable.set(tbl);
+    this.workMode.set('counter');
+    this.mobileTab.set('cart');
+  }
+
   onTablePicked(tbl: DiningTable): void {
     this.selectedTable.set(tbl);
     this.orderType.set('dine_in');
@@ -863,7 +1091,14 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
 
   private reloadOrder(orderId: string): void {
     this.restApi.getOrder(orderId).subscribe({
-      next: (ord) => this.activeOrder.set(ord),
+      next: (ord) => {
+        if (ord.status === 'closed' || ord.status === 'cancelled') {
+          this.activeOrder.set(null);
+          this.selectedTable.set(null);
+        } else {
+          this.activeOrder.set(ord);
+        }
+      },
       error: () => undefined,
     });
   }
@@ -924,11 +1159,33 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
     if (isSuspiciousQty(qty)) {
       this.errorMsg.set(`Проверьте количество: ${qty}× ${item.product_name}`);
     }
-    this.draftLines.update((list) => [
-      ...list,
-      { localId: makeKey('ln'), item, qty, modifierIds, modifierNames, unitPrice, guestNo, courseNo, notes },
-    ]);
+    const sortedKey = [...modifierIds].sort().join(',');
+    this.draftLines.update((list) => {
+      const idx = list.findIndex(
+        (d) =>
+          d.item.variant_id === item.variant_id &&
+          [...d.modifierIds].sort().join(',') === sortedKey &&
+          d.guestNo === guestNo &&
+          d.courseNo === courseNo &&
+          d.notes === notes
+      );
+      if (idx >= 0) {
+        const copy = [...list];
+        copy[idx] = { ...copy[idx], qty: copy[idx].qty + qty };
+        return copy;
+      }
+      return [
+        ...list,
+        { localId: makeKey('ln'), item, qty, modifierIds, modifierNames, unitPrice, guestNo, courseNo, notes },
+      ];
+    });
     if (this.isRestaurantMode()) this.refreshUpsell();
+  }
+
+  cycleDraftGuest(localId: string): void {
+    this.draftLines.update((list) =>
+      list.map((l) => (l.localId === localId ? { ...l, guestNo: (l.guestNo % 4) + 1 } : l))
+    );
   }
 
   stepDraft(localId: string, delta: number): void {
@@ -937,6 +1194,14 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
         .map((l) => (l.localId === localId ? { ...l, qty: l.qty + delta } : l))
         .filter((l) => l.qty > 0)
     );
+  }
+
+  lineSubtotal(d: DraftLine): string {
+    return formatCents(parseCents(d.unitPrice) * BigInt(d.qty));
+  }
+
+  hasDistinctVariant(it: TerminalMenuItem): boolean {
+    return Boolean(it.variant_name && it.variant_name.trim() && it.variant_name.trim() !== it.product_name.trim());
   }
 
   openShift(): void {
@@ -955,6 +1220,43 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
       },
       error: (err) => {
         this.errorMsg.set(String(err?.error?.detail ?? 'Error'));
+        this.busy.set(false);
+      },
+    });
+  }
+
+  openShiftClose(): void {
+    const reg = this.activeRegister();
+    if (!reg) return;
+    this.posApi.getActiveShift(reg.id).subscribe({
+      next: (res) => {
+        if (res.shift) {
+          this.activeShift.set(res.shift);
+          this.countedCash = res.shift.expected_cash;
+          this.shiftModalOpen.set(true);
+        }
+      },
+      error: () => undefined,
+    });
+  }
+
+  submitCloseShift(): void {
+    const sh = this.activeShift();
+    if (!sh) return;
+    this.busy.set(true);
+    this.posApi.closeShift(sh.id, {
+      counted_cash: (this.countedCash || '0').replace(',', '.'),
+      idempotency_key: makeKey('cls'),
+    }).subscribe({
+      next: () => {
+        this.busy.set(false);
+        this.shiftModalOpen.set(false);
+        this.activeShift.set(null);
+        this.activeOrder.set(null);
+        this.draftLines.set([]);
+      },
+      error: (e) => {
+        this.errorMsg.set(String(e?.error?.detail ?? 'Error'));
         this.busy.set(false);
       },
     });
@@ -987,6 +1289,7 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
               this.activeOrder.set(updated);
               this.busy.set(false);
               this.refreshTables();
+              this.refreshActiveOrders();
             },
             error: (e) => {
               this.errorMsg.set(String(e?.error?.detail ?? 'Error'));
@@ -1014,6 +1317,7 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
           this.activeOrder.set(ord);
           this.busy.set(false);
           this.refreshTables();
+          this.refreshActiveOrders();
           this.refreshMenu();
         },
         error: (e) => {
@@ -1022,6 +1326,18 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
         },
       });
     }
+  }
+
+  markLineServed(lineId: string): void {
+    const ord = this.activeOrder();
+    this.restApi.updateKdsLineStatus(lineId, 'served').subscribe({
+      next: () => {
+        if (ord) this.reloadOrder(ord.id);
+        this.refreshTables();
+        this.refreshActiveOrders();
+      },
+      error: (e) => this.errorMsg.set(String(e?.error?.detail ?? 'Error')),
+    });
   }
 
   openCheckout(): void {
@@ -1087,6 +1403,10 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
           queue_number: res.queue_number,
           total_amount: res.total_amount,
           cash_change: res.cash_change,
+          branch_name: this.tenant.activeBranch()?.name ?? 'Mise',
+          lines: res.order.lines
+            .filter((l) => l.kds_status !== 'voided')
+            .map((l) => ({ name: l.product_name, qty: this.stripQty(l.qty), total: l.line_total })),
         });
         if (res.order_status === 'closed') {
           this.activeOrder.set(null);
@@ -1095,6 +1415,7 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
           this.activeOrder.set(res.order);
         }
         this.refreshTables();
+        this.refreshActiveOrders();
         this.refreshMenu();
       },
       error: (e) => {
@@ -1104,63 +1425,65 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
     });
   }
 
-  retailQuickCheckout(): void {
+  openRetailCheckout(): void {
+    if (this.draftLines().length === 0) return;
+    this.retailCheckoutOpen.set(true);
+  }
+
+  async submitRetailCheckout(ev: CheckoutSubmitEvent): Promise<void> {
     const sh = this.activeShift();
     if (!sh || this.draftLines().length === 0) return;
     this.busy.set(true);
-    const total = this.combinedTotal();
-    this.posApi
-      .createSale({
-        shift_id: sh.id,
-        lines: this.draftLines().map((d) => ({ variant_id: d.item.variant_id, qty: String(d.qty) })),
-        idempotency_key: makeKey('rsale'),
-      })
-      .subscribe({
-        next: (sale) => {
-          this.posApi
-            .addPayment(sale.id, {
-              method: 'cash',
-              amount: total,
-              tendered_amount: total,
-              auto_complete: true,
-              idempotency_key: makeKey('rpay'),
-            })
-            .subscribe({
-              next: (done) => {
-                const finish = (finalSale: typeof done) => {
-                  this.draftLines.set([]);
-                  this.busy.set(false);
-                  this.lastReceipt.set({
-                    sale_number: finalSale.number,
-                    queue_number: 0,
-                    total_amount: finalSale.total_amount,
-                    cash_change: finalSale.cash_change,
-                  });
-                  this.refreshMenu();
-                };
-                if (done.status === 'completed') {
-                  finish(done);
-                } else {
-                  this.posApi.completeSale(done.id, makeKey('rcmp')).subscribe({
-                    next: finish,
-                    error: (e) => {
-                      this.errorMsg.set(String(e?.error?.detail ?? 'Error'));
-                      this.busy.set(false);
-                    },
-                  });
-                }
-              },
-              error: (e) => {
-                this.errorMsg.set(String(e?.error?.detail ?? 'Error'));
-                this.busy.set(false);
-              },
-            });
-        },
-        error: (e) => {
-          this.errorMsg.set(String(e?.error?.detail ?? 'Error'));
-          this.busy.set(false);
-        },
+    this.errorMsg.set('');
+    try {
+      const linesSnap = this.draftLines().map((d) => ({
+        name: d.item.product_name,
+        qty: String(d.qty),
+        total: this.lineSubtotal(d),
+      }));
+      let sale = await firstValueFrom(
+        this.posApi.createSale({
+          shift_id: sh.id,
+          lines: this.draftLines().map((d) => ({ variant_id: d.item.variant_id, qty: String(d.qty) })),
+          idempotency_key: makeKey('rsale'),
+        })
+      );
+      for (let i = 0; i < ev.payments.length; i++) {
+        const p = ev.payments[i];
+        sale = await firstValueFrom(
+          this.posApi.addPayment(sale.id, {
+            method: p.method,
+            amount: p.amount,
+            tendered_amount: p.tendered_amount,
+            auto_complete: i === ev.payments.length - 1,
+            idempotency_key: makeKey(`rpay${i}`),
+          })
+        );
+      }
+      if (sale.status !== 'completed') {
+        sale = await firstValueFrom(this.posApi.completeSale(sale.id, makeKey('rcmp')));
+      }
+      this.retailCheckoutOpen.set(false);
+      this.draftLines.set([]);
+      this.busy.set(false);
+      this.lastReceipt.set({
+        sale_number: sale.number,
+        queue_number: 0,
+        total_amount: sale.total_amount,
+        cash_change: sale.cash_change,
+        branch_name: this.tenant.activeBranch()?.name ?? 'Mise',
+        lines: linesSnap,
       });
+      this.refreshMenu();
+    } catch (e: unknown) {
+      const errObj = e as { error?: { detail?: string } };
+      this.errorMsg.set(String(errObj?.error?.detail ?? 'Error'));
+      this.busy.set(false);
+    }
+  }
+
+  printReceipt(): void {
+    window.print();
   }
 
   requestVoidLine(lineId: string, status: string): void {
@@ -1168,7 +1491,11 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
     if (!ord) return;
     if (status === 'draft' || status === 'queued') {
       this.restApi.voidLine(ord.id, lineId, { reason: 'Cancelled before prep' }).subscribe({
-        next: (updated) => this.activeOrder.set(updated),
+        next: (updated) => {
+          this.activeOrder.set(updated.status === 'cancelled' || updated.status === 'closed' ? null : updated);
+          this.refreshTables();
+          this.refreshActiveOrders();
+        },
         error: (e) => this.errorMsg.set(String(e?.error?.detail ?? 'Error')),
       });
     } else {
@@ -1188,9 +1515,11 @@ export class TerminalShellComponent implements OnInit, OnDestroy {
           manager_override_token: ov.override_token,
         }).subscribe({
           next: (updated) => {
-            this.activeOrder.set(updated);
+            this.activeOrder.set(updated.status === 'cancelled' || updated.status === 'closed' ? null : updated);
             this.voidTarget.set(null);
             this.voidError.set('');
+            this.refreshTables();
+            this.refreshActiveOrders();
           },
           error: (e) => this.voidError.set(String(e?.error?.detail ?? 'Error')),
         });

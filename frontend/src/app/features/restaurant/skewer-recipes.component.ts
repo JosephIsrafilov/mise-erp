@@ -3,9 +3,15 @@ import { FormsModule } from '@angular/forms';
 import { TranslatePipe } from '@ngx-translate/core';
 
 import { RestaurantApiService } from '../../core/restaurant-api.service';
-import { RecipeItem, SkewerBatch, SkewerCandidate } from '../../core/restaurant.models';
+import { RecipeItem, SkewerBatch, SkewerCandidate, TerminalMenuItem } from '../../core/restaurant.models';
 import { TenantService } from '../../core/tenant.service';
 import { computeSkewerPreview } from '../../core/terminal.logic';
+
+interface RecipeDraftRow {
+  ingredient_variant_id: string;
+  qty: string;
+  applies_on_order_type: string;
+}
 
 @Component({
   selector: 'mise-skewer-recipes',
@@ -22,12 +28,16 @@ import { computeSkewerPreview } from '../../core/terminal.logic';
           <button type="button" class="mise-btn mise-btn-secondary" [class.active-tab]="tab() === 'skewers'" (click)="tab.set('skewers')">
             🥩 {{ 'REST.TAB_SKEWERS' | translate }}
           </button>
-          <button type="button" class="mise-btn mise-btn-secondary" [class.active-tab]="tab() === 'recipes'" (click)="tab.set('recipes')">
+          <button type="button" class="mise-btn mise-btn-secondary" [class.active-tab]="tab() === 'recipes'" (click)="tab.set('recipes')" data-testid="tab-recipes-btn">
             📋 {{ 'REST.TAB_RECIPES' | translate }}
           </button>
           @if (tab() === 'skewers') {
             <button type="button" class="mise-btn mise-btn-primary" (click)="mountOpen.set(true)" data-testid="open-mount-skewer-btn">
               + {{ 'REST.MOUNT_SKEWER' | translate }}
+            </button>
+          } @else {
+            <button type="button" class="mise-btn mise-btn-primary" (click)="openRecipeModal()" data-testid="open-new-recipe-btn">
+              + {{ 'REST.NEW_RECIPE' | translate }}
             </button>
           }
         </div>
@@ -65,7 +75,7 @@ import { computeSkewerPreview } from '../../core/terminal.logic';
                   <div class="skw-fill" [style.width.%]="progressPct(s)"></div>
                 </div>
                 <div class="skw-bar-meta tabular">
-                  <span>{{ 'REST.REMAINING' | translate }}: <strong>{{ s.remaining_kg }} kg</strong> (~{{ s.estimated_portions_100g }} порц.)</span>
+                  <span>{{ 'REST.REMAINING' | translate }}: <strong>{{ s.remaining_kg }} kg</strong> (~{{ s.estimated_portions_100g }} {{ 'REST.PORTIONS_SHORT' | translate }})</span>
                   <span>{{ s.expected_cooked_kg }} kg ({{ s.expected_yield_pct }}%)</span>
                 </div>
               </div>
@@ -184,6 +194,62 @@ import { computeSkewerPreview } from '../../core/terminal.logic';
           </div>
         </div>
       }
+
+      <!-- Create Recipe Modal -->
+      @if (recipeOpen()) {
+        <div class="modal-bg" (click)="recipeOpen.set(false)"></div>
+        <div class="modal-box modal-wide" role="dialog" data-testid="new-recipe-modal">
+          <h2>{{ 'REST.NEW_RECIPE' | translate }}</h2>
+          <div class="two-inp">
+            <div>
+              <label class="mise-label">{{ 'REST.RECIPE_PRODUCT' | translate }}</label>
+              <select class="mise-select" [(ngModel)]="recipeProductId">
+                @for (d of menuProducts(); track d.product_id) {
+                  <option [value]="d.product_id">{{ d.product_name }} ({{ d.sku }})</option>
+                }
+              </select>
+            </div>
+            <div>
+              <label class="mise-label">{{ 'REST.RECIPE_STATION' | translate }}</label>
+              <select class="mise-select" [(ngModel)]="recipeStation">
+                <option value="doner">{{ 'KDS.STATION_DONER' | translate }}</option>
+                <option value="hot">{{ 'KDS.STATION_HOT' | translate }}</option>
+                <option value="bar">{{ 'KDS.STATION_BAR' | translate }}</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="ing-list">
+            @for (row of recipeDraft(); track $index) {
+              <div class="ing-row">
+                <select class="mise-select" [(ngModel)]="row.ingredient_variant_id">
+                  @for (c of candidates(); track c.variant_id) {
+                    <option [value]="c.variant_id">{{ c.product_name }} ({{ c.uom_symbol }})</option>
+                  }
+                </select>
+                <input class="mise-input tabular" type="text" [(ngModel)]="row.qty" placeholder="0.1000" />
+                <select class="mise-select" [(ngModel)]="row.applies_on_order_type">
+                  <option value="">{{ 'REST.RECIPE_ALL_TYPES' | translate }}</option>
+                  <option value="takeaway">{{ 'TERM.TAKEAWAY' | translate }}</option>
+                  <option value="dine_in">{{ 'TERM.DINE_IN' | translate }}</option>
+                </select>
+                <button type="button" class="mise-btn mise-btn-ghost erp-btn-sm" (click)="removeRecipeRow($index)">✕</button>
+              </div>
+            }
+          </div>
+
+          <button type="button" class="mise-btn mise-btn-secondary erp-btn-sm" style="align-self:flex-start" (click)="addRecipeRow()">
+            {{ 'REST.RECIPE_ADD_ING' | translate }}
+          </button>
+
+          <div class="modal-actions">
+            <button type="button" class="mise-btn mise-btn-secondary" (click)="recipeOpen.set(false)">{{ 'COMMON.CANCEL' | translate }}</button>
+            <button type="button" class="mise-btn mise-btn-primary" [disabled]="busy() || !recipeProductId || recipeDraft().length === 0" (click)="submitRecipe()" data-testid="submit-new-recipe">
+              {{ 'COMMON.SAVE' | translate }}
+            </button>
+          </div>
+        </div>
+      }
     </div>
   `,
   styles: `
@@ -203,9 +269,12 @@ import { computeSkewerPreview } from '../../core/terminal.logic';
     .skw-metrics .neg strong { color: #b91c1c; }
     .rec-prices { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; }
     .modal-bg { position: fixed; inset: 0; background: rgba(15,23,42,0.5); z-index: 60; }
-    .modal-box { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(440px, calc(100vw - 24px)); background: var(--bg-surface); border-radius: 14px; padding: 20px; border: 1px solid var(--border-subtle); z-index: 61; display: flex; flex-direction: column; gap: 10px; }
+    .modal-box { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(440px, calc(100vw - 24px)); max-height: 90vh; overflow-y: auto; background: var(--bg-surface); border-radius: 14px; padding: 20px; border: 1px solid var(--border-subtle); z-index: 61; display: flex; flex-direction: column; gap: 10px; }
+    .modal-box.modal-wide { width: min(620px, calc(100vw - 24px)); }
     .modal-box h2 { margin: 0; font-size: 17px; }
     .two-inp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .ing-list { display: flex; flex-direction: column; gap: 8px; }
+    .ing-row { display: grid; grid-template-columns: minmax(0, 1.5fr) 90px minmax(0, 1fr) 34px; gap: 6px; align-items: center; }
     .preview-box { padding: 10px; border-radius: 8px; background: var(--accent-primary-soft); color: #065f46; font-size: 14px; }
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
   `,
@@ -218,8 +287,10 @@ export class SkewerRecipesComponent {
   readonly skewers = signal<SkewerBatch[]>([]);
   readonly recipes = signal<RecipeItem[]>([]);
   readonly candidates = signal<SkewerCandidate[]>([]);
+  readonly menuProducts = signal<TerminalMenuItem[]>([]);
   readonly mountOpen = signal(false);
   readonly closeTarget = signal<SkewerBatch | null>(null);
+  readonly recipeOpen = signal(false);
   readonly busy = signal(false);
   readonly msg = signal('');
   readonly err = signal('');
@@ -231,6 +302,10 @@ export class SkewerRecipesComponent {
   yieldPct = '72';
   actualLeftover = '0';
   scrapKg = '0.2';
+
+  recipeProductId = '';
+  recipeStation = 'doner';
+  recipeDraft = signal<RecipeDraftRow[]>([]);
 
   constructor() {
     effect(() => {
@@ -269,6 +344,65 @@ export class SkewerRecipesComponent {
       },
       error: () => undefined,
     });
+    this.restApi.getCatalog({ branch_id: branchId, page_size: 100 }).subscribe({
+      next: (res) => {
+        const uniq = new Map<string, TerminalMenuItem>();
+        for (const it of res.results) {
+          if (!uniq.has(it.product_id)) uniq.set(it.product_id, it);
+        }
+        this.menuProducts.set(Array.from(uniq.values()));
+        if (!this.recipeProductId && uniq.size > 0) {
+          this.recipeProductId = Array.from(uniq.keys())[0];
+        }
+      },
+      error: () => undefined,
+    });
+  }
+
+  openRecipeModal(): void {
+    const firstIng = this.candidates()[0]?.variant_id ?? '';
+    this.recipeDraft.set(firstIng ? [{ ingredient_variant_id: firstIng, qty: '0.1000', applies_on_order_type: '' }] : []);
+    this.recipeOpen.set(true);
+  }
+
+  addRecipeRow(): void {
+    const firstIng = this.candidates()[0]?.variant_id ?? '';
+    this.recipeDraft.update((list) => [...list, { ingredient_variant_id: firstIng, qty: '1.0000', applies_on_order_type: '' }]);
+  }
+
+  removeRecipeRow(idx: number): void {
+    this.recipeDraft.update((list) => list.filter((_, i) => i !== idx));
+  }
+
+  submitRecipe(): void {
+    const b = this.tenant.activeBranch();
+    if (!b || !this.recipeProductId || this.recipeDraft().length === 0) return;
+    this.busy.set(true);
+    this.err.set('');
+    this.restApi
+      .createRecipe({
+        branch_id: b.id,
+        product_id: this.recipeProductId,
+        prep_station: this.recipeStation,
+        prep_time_sec: 180,
+        lines: this.recipeDraft().map((r) => ({
+          ingredient_variant_id: r.ingredient_variant_id,
+          qty: r.qty,
+          applies_on_order_type: r.applies_on_order_type || null,
+        })),
+      })
+      .subscribe({
+        next: (res) => {
+          this.busy.set(false);
+          this.recipeOpen.set(false);
+          this.msg.set(`v${res.version} saved`);
+          this.reload(b.id);
+        },
+        error: (e) => {
+          this.err.set(String(e?.error?.detail ?? 'Error'));
+          this.busy.set(false);
+        },
+      });
   }
 
   submitMount(): void {

@@ -1998,7 +1998,52 @@ pub async fn orders_create(
         .fetch_optional(&mut *tx)
         .await?
         {
+            let mut sent_now = false;
+            let mut added = false;
+            if let Some(lines) = body.get("lines").and_then(|v| v.as_array()) {
+                if !lines.is_empty() {
+                    insert_order_lines_tx(&mut tx, open_oid, scope.company_id, lines).await?;
+                    added = true;
+                }
+            }
+            if body
+                .get("send_to_kitchen")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                let updated = sqlx::query(
+                    "UPDATE mise_restaurant_order_lines
+                     SET kds_status='queued', sent_to_kitchen_at=now(), updated_at=now()
+                     WHERE order_id=$1 AND kds_status='draft'",
+                )
+                .bind(open_oid)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+                if updated > 0 {
+                    sqlx::query(
+                        "UPDATE mise_restaurant_orders SET status='in_kitchen', updated_at=now() WHERE id=$1",
+                    )
+                    .bind(open_oid)
+                    .execute(&mut *tx)
+                    .await?;
+                    sent_now = true;
+                }
+            }
             tx.commit().await?;
+            if sent_now || added {
+                state
+                    .publish_branch_event(
+                        branch_id,
+                        if sent_now {
+                            "kds_ticket_new"
+                        } else {
+                            "table_updated"
+                        },
+                        json!({ "order_id": open_oid, "table_id": tid }),
+                    )
+                    .await;
+            }
             let include_cost = can_view_cost(&state, user.id, &scope).await?;
             return Ok((
                 StatusCode::OK,
@@ -2293,6 +2338,35 @@ pub async fn orders_void_line(
     .execute(&mut *tx)
     .await?;
 
+    let remaining_active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mise_restaurant_order_lines WHERE order_id=$1 AND kds_status <> 'voided'",
+    )
+    .bind(oid)
+    .fetch_one(&mut *tx)
+    .await?;
+    let mut table_released = false;
+    if remaining_active == 0 {
+        let settled_cnt: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM mise_restaurant_order_lines WHERE order_id=$1 AND settled_qty > 0",
+        )
+        .bind(oid)
+        .fetch_one(&mut *tx)
+        .await?;
+        let next_ord_status = if settled_cnt > 0 {
+            "closed"
+        } else {
+            "cancelled"
+        };
+        sqlx::query(
+            "UPDATE mise_restaurant_orders SET status=$1, closed_at=now(), updated_at=now() WHERE id=$2",
+        )
+        .bind(next_ord_status)
+        .bind(oid)
+        .execute(&mut *tx)
+        .await?;
+        table_released = true;
+    }
+
     let action = if after_prep {
         "restaurant.line_voided_after_prep"
     } else {
@@ -2329,6 +2403,11 @@ pub async fn orders_void_line(
             json!({ "order_id": oid, "line_id": lid, "kds_status": "voided" }),
         )
         .await;
+    if table_released {
+        state
+            .publish_branch_event(branch_id, "table_updated", json!({ "order_id": oid }))
+            .await;
+    }
     Ok(Json(fetch_order_dto(&state.pool, oid, include_cost).await?))
 }
 
@@ -2951,7 +3030,48 @@ pub async fn kds_line_status(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("Order line not found.".into()))?;
-    let _ = require_kitchen_manage_perm(&state, &user, branch_id).await?;
+    if next == "served" {
+        let scope = assert_branch_access(&state.pool, &user, branch_id).await?;
+        let ok = user_has_permission(
+            &state.pool,
+            user.id,
+            "kitchen.manage",
+            Some(scope.organization_id),
+            Some(branch_id),
+        )
+        .await?
+            || user_has_permission(
+                &state.pool,
+                user.id,
+                "inventory.manage",
+                Some(scope.organization_id),
+                Some(branch_id),
+            )
+            .await?
+            || user_has_permission(
+                &state.pool,
+                user.id,
+                "pos.sell",
+                Some(scope.organization_id),
+                Some(branch_id),
+            )
+            .await?
+            || user_has_permission(
+                &state.pool,
+                user.id,
+                "tables.manage",
+                Some(scope.organization_id),
+                Some(branch_id),
+            )
+            .await?;
+        if !ok {
+            return Err(AppError::Forbidden(
+                "Permission 'kitchen.manage', 'pos.sell', or 'tables.manage' is required to mark served.".into(),
+            ));
+        }
+    } else {
+        let _ = require_kitchen_manage_perm(&state, &user, branch_id).await?;
+    }
     if cur_status == "voided" {
         return Err(AppError::Conflict("Line has been voided.".into()));
     }

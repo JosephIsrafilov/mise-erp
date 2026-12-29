@@ -1,6 +1,6 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { LucideGlobe, LucideInfo } from '@lucide/angular';
 import { TranslatePipe } from '@ngx-translate/core';
 
@@ -8,11 +8,12 @@ import { environment } from '../../../environments/environment';
 import { AuthService } from '../../core/auth.service';
 import { I18nService } from '../../core/i18n.service';
 import { LangCode } from '../../core/models';
+import { DEVICE_TOKEN_KEY } from '../../core/restaurant-api.service';
 
 @Component({
   selector: 'mise-login',
   standalone: true,
-  imports: [FormsModule, TranslatePipe, LucideGlobe, LucideInfo],
+  imports: [FormsModule, RouterLink, TranslatePipe, LucideGlobe, LucideInfo],
   template: `
     <div class="login-page">
       <section class="hero-panel" [class.has-demo]="demoMode">
@@ -110,20 +111,31 @@ import { LangCode } from '../../core/models';
 
             <div>
               <label class="mise-label" for="password">{{ 'LOGIN.PASSWORD' | translate }}</label>
-              <input
-                id="password"
-                name="password"
-                type="password"
-                class="mise-input"
-                autocomplete="current-password"
-                required
-                data-testid="login-password"
-                [attr.aria-invalid]="passwordError() ? 'true' : null"
-                [attr.aria-describedby]="passwordError() ? 'login-pw-err' : null"
-                [placeholder]="'LOGIN.PASSWORD_PLACEHOLDER' | translate"
-                [(ngModel)]="password"
-                (ngModelChange)="passwordError.set(false)"
-              />
+              <div class="pw-wrap">
+                <input
+                  id="password"
+                  name="password"
+                  [type]="showPassword() ? 'text' : 'password'"
+                  class="mise-input pw-input"
+                  autocomplete="current-password"
+                  required
+                  data-testid="login-password"
+                  [attr.aria-invalid]="passwordError() ? 'true' : null"
+                  [attr.aria-describedby]="passwordError() ? 'login-pw-err' : null"
+                  [placeholder]="'LOGIN.PASSWORD_PLACEHOLDER' | translate"
+                  [(ngModel)]="password"
+                  (ngModelChange)="passwordError.set(false)"
+                />
+                <button
+                  type="button"
+                  class="pw-toggle"
+                  (click)="showPassword.set(!showPassword())"
+                  [attr.aria-label]="'LOGIN.TOGGLE_PW' | translate"
+                  data-testid="login-pw-toggle"
+                >
+                  {{ showPassword() ? '🙈' : '👁' }}
+                </button>
+              </div>
               @if (passwordError()) {
                 <span id="login-pw-err" class="mise-field-error">{{ 'COMMON.REQUIRED_FIELD' | translate }}</span>
               }
@@ -137,6 +149,11 @@ import { LangCode } from '../../core/models';
             >
               {{ (loading() ? 'LOGIN.LOADING' : 'LOGIN.SUBMIT') | translate }}
             </button>
+            @if (hasPairedDevice) {
+              <a routerLink="/terminal" class="mise-btn mise-btn-secondary submit-btn pin-jump" data-testid="login-pin-jump">
+                🔢 {{ 'LOGIN.PIN_TERMINAL_LINK' | translate }}
+              </a>
+            }
           </form>
         </div>
       </section>
@@ -310,6 +327,11 @@ import { LangCode } from '../../core/models';
       margin-top: 12px;
     }
 
+    .pw-wrap { position: relative; display: flex; align-items: center; }
+    .pw-input { padding-right: 44px; width: 100%; }
+    .pw-toggle { position: absolute; right: 6px; width: 32px; height: 32px; border: none; background: transparent; cursor: pointer; font-size: 16px; border-radius: 6px; display: grid; place-items: center; }
+    .pin-jump { text-decoration: none; justify-content: center; }
+
     .submit-btn {
       width: 100%;
       min-height: 44px;
@@ -372,6 +394,9 @@ export class LoginComponent {
   readonly errorKey = signal('');
   readonly emailError = signal(false);
   readonly passwordError = signal(false);
+  readonly showPassword = signal(false);
+  readonly hasPairedDevice =
+    typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(DEVICE_TOKEN_KEY));
 
   submit(): void {
     this.errorKey.set('');

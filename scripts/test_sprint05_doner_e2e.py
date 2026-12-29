@@ -131,7 +131,9 @@ def main() -> int:
         )
         waiter_page.goto(f"{base}/terminal", wait_until="domcontentloaded")
         waiter_page.wait_for_selector('[data-testid="terminal-menu-grid"]', timeout=15000)
-        # Pair device directly via API (since pair button hidden on <768px)
+        # Assert mobile PIN pair button is visible on 390x844 phone!
+        assert waiter_page.get_by_test_id("terminal-pair-btn").is_visible(), "Mobile pair button must be visible on 390x844"
+        # Pair device directly via API (also tests real endpoint)
         bid = doner_scope["branch_id"]
         pair_res = waiter_page.evaluate(
             """async ({token, bid}) => {
@@ -171,6 +173,16 @@ def main() -> int:
         waiter_page.screenshot(path=str(shot_dir / "02_tables_390.png"))
         waiter_page.get_by_test_id("table-card-T3").click()
         waiter_page.wait_for_selector('[data-testid="menu-tile-DONER-CHICK"]', timeout=10000)
+
+        # Verify category pills stay visible after selecting a category
+        cat_pills = waiter_page.locator('[data-testid="terminal-cat-pills"] button')
+        total_cats = cat_pills.count()
+        assert total_cats >= 2, f"Expected >=2 category pills, got {total_cats}"
+        cat_pills.nth(1).click()
+        waiter_page.wait_for_timeout(350)
+        assert cat_pills.count() == total_cats, "Selecting a category must NOT hide other categories"
+        waiter_page.get_by_test_id("cat-pill-all").click()
+        waiter_page.wait_for_timeout(350)
 
         # Tap Toyuq dönər -> pick modifiers -> Add
         waiter_page.get_by_test_id("menu-tile-DONER-CHICK").click()
@@ -217,12 +229,41 @@ def main() -> int:
         waiter_page.wait_for_selector('[data-testid="terminal-ready-toast"]', timeout=6000)
         print("[OK] Waiter phone received SSE Ready toast from KDS!")
 
-        # Owner: test Skewer page
+        # Waiter marks ready line served, then checks out full bill with cash tendered 20.00 -> change + print receipt
+        waiter_page.wait_for_timeout(400)
+        serve_btns = waiter_page.locator('button.serve-btn')
+        if serve_btns.count() > 0:
+            serve_btns.first.click()
+            waiter_page.wait_for_timeout(400)
+            print("[OK] Waiter marked ready line as served")
+        waiter_page.get_by_test_id("terminal-pay-btn").click()
+        waiter_page.wait_for_selector('[data-testid="checkout-sheet"]', timeout=10000)
+        waiter_page.get_by_test_id("co-tendered-input").fill("20.00")
+        waiter_page.wait_for_selector('[data-testid="checkout-change-box"]', timeout=5000)
+        waiter_page.get_by_test_id("checkout-confirm-btn").click()
+        waiter_page.wait_for_selector('[data-testid="terminal-receipt-done"]', timeout=10000)
+        assert waiter_page.get_by_test_id("receipt-print-btn").is_visible(), "Receipt print button missing"
+        waiter_page.get_by_test_id("receipt-next-btn").click()
+        print("[OK] Waiter completed full checkout with live change & printable receipt")
+
+        # Owner: test Skewer page + Recipe modal + Close/weigh skewer
         owner_page.goto(f"{base}/restaurant/skewers", wait_until="domcontentloaded")
         owner_page.wait_for_selector('[data-testid="skewer-recipes-page"]', timeout=15000)
         owner_page.wait_for_timeout(500)
         owner_page.screenshot(path=str(shot_dir / "06_skewers_1440.png"))
-        print("[OK] Skewer & Recipes page verified")
+        owner_page.get_by_test_id("tab-recipes-btn").click()
+        owner_page.get_by_test_id("open-new-recipe-btn").click()
+        owner_page.wait_for_selector('[data-testid="new-recipe-modal"]', timeout=5000)
+        owner_page.locator('[data-testid="new-recipe-modal"] button', has_text="Отмена").click()
+        owner_page.locator('button', has_text="Вертелы").click()
+        owner_page.wait_for_selector('[data-testid="close-skewer-SKW-SEED-001"]', timeout=5000)
+        owner_page.get_by_test_id("close-skewer-SKW-SEED-001").click()
+        owner_page.wait_for_selector('[data-testid="close-skewer-modal"]', timeout=5000)
+        owner_page.get_by_test_id("close-leftover-kg").fill("17.85")
+        owner_page.get_by_test_id("close-scrap-kg").fill("0.05")
+        owner_page.get_by_test_id("submit-close-skewer").click()
+        owner_page.wait_for_timeout(600)
+        print("[OK] Skewer & Recipes page, new recipe modal & skewer close/weigh verified")
 
         # Owner: test Intelligence Radar + AI Copilot stub
         owner_page.goto(f"{base}/intelligence", wait_until="domcontentloaded")
@@ -255,8 +296,19 @@ def main() -> int:
             ret_page.get_by_test_id("term-open-shift-btn").click()
             ret_page.wait_for_timeout(700)
         assert ret_page.get_by_test_id("mode-tables").count() == 0, "Retail mode must NOT show restaurant Tables toggle"
+        ret_page.wait_for_selector('[data-testid="terminal-menu-grid"] button', timeout=10000)
+        # Verify distinct variant subtitle renders on multi-variant retail items
+        assert ret_page.locator('[data-testid^="tile-var-"]').count() > 0, "Expected variant subtitles on retail tiles"
         ret_page.screenshot(path=str(shot_dir / "08_retail_terminal_1280.png"))
-        print("[OK] Retail branch works cleanly inside fullscreen /terminal (no restaurant clutter)")
+        # Verify retail opens full checkout sheet (Cash/Card/Split)
+        ret_page.locator('[data-testid="terminal-menu-grid"] button').first.click()
+        ret_page.get_by_test_id("terminal-retail-pay-btn").click()
+        ret_page.wait_for_selector('[data-testid="checkout-sheet"]', timeout=10000)
+        assert ret_page.get_by_test_id("co-card-btn").is_visible() and ret_page.get_by_test_id("co-split-btn").is_visible()
+        ret_page.get_by_test_id("co-card-btn").click()
+        ret_page.get_by_test_id("checkout-confirm-btn").click()
+        ret_page.wait_for_selector('[data-testid="terminal-receipt-done"]', timeout=10000)
+        print("[OK] Retail branch shows variant subtitles & completes full checkout sheet (card/cash/split)")
 
         browser.close()
 
